@@ -27,16 +27,17 @@ class Gesture(IntEnum):  # same numbering as ADI's demo
     CLICK = 0
     UP = 1
     DOWN = 2
-    LEFT = 3
+    LEFT = 3 
     RIGHT = 4
 
 
 def position(c):
-    """x = (c1-c0)/(c1+c0), y = (c3-c2)/(c3+c2); 0.0 if there is no signal."""
-    sx = c[1] + c[0]
-    sy = c[3] + c[2]
-    x = (c[1] - c[0]) / sx if sx else 0.0
-    y = (c[3] - c[2]) / sy if sy else 0.0
+    """x = (c2-c1)/(c2+c1), y = (c3-c1)/(c3+c1); 0.0 if there is no signal.
+    Ignores c[0] (offset noise)."""
+    sx = c[2] + c[1]
+    sy = c[3] + c[1]
+    x = (c[2] - c[1]) / sx if sx else 0.0
+    y = (c[3] - c[1]) / sy if sy else 0.0
     return x, y
 
 
@@ -46,12 +47,15 @@ def classify(start, end, d_thresh):
     d = math.hypot(sx - ex, sy - ey)
     if d < d_thresh:
         return Gesture.CLICK
-    m = (sy - ey) / (sx - ex + 1e-6)
-    if abs(m) > 1:
-        return Gesture.UP if sy < ey else Gesture.DOWN
-    if abs(m) < 1:
-        return Gesture.LEFT if sx > ex else Gesture.RIGHT
-    return Gesture.CLICK
+    # Pendiente en (x, y) = (dx, dy)
+    dx = sx - ex
+    dy = sy - ey
+    # UP/DOWN si dy > |dx| (cambio vertical > horizontal)
+    # LEFT/RIGHT si |dx| > dy (cambio horizontal > vertical)
+    if abs(dy) > abs(dx):
+        return Gesture.DOWN if dy < 0 else Gesture.UP
+    else:
+        return Gesture.LEFT if dx > 0 else Gesture.RIGHT
 
 
 class SensorTracker:
@@ -68,7 +72,7 @@ class SensorTracker:
         self.last_trajectory: List[Tuple[float, float, int]] = []
 
     def update(self, v) -> Optional[Gesture]:
-        self.level = L = sum(v)
+        self.level = L = sum(v[1:])  # Ignore channel 0 (offset noise)
         if L > self.l_thresh:
             x, y = position(v)
             if not self.active:

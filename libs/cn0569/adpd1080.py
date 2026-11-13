@@ -359,6 +359,7 @@ class ADPD1080:
                 continue
             take = min(avail, n - len(out))
             words = self._read_fifo_words(take * WORDS_PER_SAMPLE)
+            ## print([hex(w) for w in words])
             for i in range(take):
                 out.append(
                     self.parse_sample(
