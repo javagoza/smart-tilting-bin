@@ -56,8 +56,8 @@
  */
 
 // ------------------------------------------------------------------ PARAMETERS
-part        = "assembly";   // "assembly","tray","beam","yoke","base","counterweight","camera_support", and for yoke_style="compact": "left_arm","cradle"
-yoke_style  = "wide";       // "wide": tray between wide arms, servo on the yoke (rotating part)
+part        = "yoke";   // "assembly","tray","beam","yoke","base","counterweight","camera_support", and for yoke_style="compact": "left_arm","cradle"
+yoke_style  = "compact";       // "wide": tray between wide arms, servo on the yoke (rotating part)
                             // "compact": short yoke with a central pedestal, tray above it,
                             //            servo inside the tilting assembly (less inertia on the stepper)
 yaw         = 0;            // [0:90]    tray rotation (28BYJ-48)
@@ -135,7 +135,7 @@ module items() {
 }
 
 // Tray
-tray_d     = 150;
+tray_d     = 210; //150;
 R          = tray_d/2;
 tray_t     = 3;      // thickness
 dish_depth = 14;     // depth of the concavity (parabola)
