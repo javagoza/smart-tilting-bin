@@ -35,9 +35,12 @@ class FakeBus:
 
 
 def sensor_channels(x, y, intensity):
-    """4 channels of one sensor such that (c1-c0)/(c1+c0)=x and (c3-c2)/(c3+c2)=y."""
-    return [intensity * (1 - x) / 2, intensity * (1 + x) / 2,
-            intensity * (1 - y) / 2, intensity * (1 + y) / 2]
+    """4 channels of one sensor. Channel 0 is ignored (offset noise).
+    Channels 1-3 such that (c2-c1)/(c2+c1)=x and (c3-c1)/(c3+c1)=y."""
+    return [intensity * 0.1,  # ch0: offset, ignored in calculations
+            intensity * (1 - x) / 2,  # ch1
+            intensity * (1 + x) / 2,  # ch2
+            intensity * (1 + y) / 2]  # ch3
 
 
 def swipe(p0, p1, n=14, peak=3000, base=100):
