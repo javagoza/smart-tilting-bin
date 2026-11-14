@@ -1,22 +1,30 @@
 # EVAL-CN0569-PMDZ Gesture Sensor Driver for Raspberry Pi
 
-A pure-Python I²C driver and gesture/presence engine for the Analog Devices
+A pure-Python I2C driver and gesture/presence engine for the Analog Devices
 **EVAL-CN0569-PMDZ** optical gesture board (ADPD1080 photometric front end +
-2 × ADPD2140 angle-sensitive photodiodes), targeting **Linux on a Raspberry Pi
-(tested design target: Compute Module 4)**.
+2 × ADPD2140 angle-sensitive photodiodes), for **Linux on a Raspberry Pi
+(developed on a Compute Module 4)**.
 
 The board does **not** recognise gestures by itself. The ADPD1080 only drives
 the IR LED and digitises the photodiode currents. Everything above that
-(offset removal, hand position, swipe classification, presence) runs on the host.
+(baseline removal, hand position, swipe classification, presence) runs on the host.
 Analog Devices ships a reference implementation for the EVAL-ADICUP3029 that
 streams samples over a serial IIO link to a PC running `pyadi-iio`. This
 repository removes that dependency: the Raspberry Pi talks to the ADPD1080
-directly over I²C.
+directly over I2C.
 
-> **Status.** The register sequence is ported from ADI's official firmware and
-> the gesture logic is covered by unit tests using a simulated I²C bus and
-> synthetic hand movements. It has **not yet been validated against real
-> hardware**. See [Known limitations](#known-limitations) before relying on it.
+It was written for **Tiltie**, the smart tilting bin built for element14's
+*My Project Is Trash* design challenge, where the board provides a touch-free
+user interface (presence detection, swipe gestures, labelling and games).
+
+> **Status.** Polled FIFO reads and the swipe/click detection have been run on
+> real hardware (Raspberry Pi CM4 + EVAL-CN0569-PMDZ). Interrupt-driven reads are
+> implemented and unit-tested against a simulated chip, but **not yet validated on
+> hardware**. The detection thresholds are starting points that depend on your
+> optical setup. Two hardware findings shape the algorithm (the first channel of
+> each sensor is ignored); read
+> [Optical setup](#optical-setup) and [Known limitations](#known-limitations)
+> before building an enclosure.
 
 ---
 
@@ -44,20 +52,21 @@ directly over I²C.
 
 ## Features
 
-- Direct I²C access to the ADPD1080 through `smbus2` (no IIO server, no serial bridge).
+- Direct I2C access to the ADPD1080 through `smbus2` (no IIO server, no serial bridge).
 - Initialisation sequence ported from ADI's no-OS driver, with every register
   and bit field documented below.
 - Bulk FIFO readout of all 8 photodiode channels (2 sensors × 4 channels).
-- **Interrupt support:** the INT pin of the Pmod connector (ADPD1080 GPIO0) can
-  signal "FIFO threshold reached" or "slot data updated", and the driver can sleep
-  on that line with libgpiod instead of polling (see [Interrupts](#interrupts-int--gpio0)).
+- **Interrupt support (experimental):** the INT pin of the Pmod connector (ADPD1080
+  GPIO0) can signal "FIFO threshold reached" or "slot data updated", and the driver
+  can sleep on that line with libgpiod instead of polling (see
+  [Interrupts](#interrupts-int--gpio0)).
 - Swipe detection: `UP`, `DOWN`, `LEFT`, `RIGHT` and `CLICK`, per sensor.
 - Presence detection with hysteresis (`presence` / `absence` events), meant to
   wake the application before gestures are used.
 - Full (x, y, intensity) trajectory delivered with every gesture, which allows
   custom recognisers such as circular (rotate left/right) gestures or a neural network.
 - Hardware-independent algorithm: the gesture engine only needs a function that
-  returns a 8-integer frame, so it can be tested and replayed from CSV files.
+  returns an 8-integer frame, so it can be tested and replayed from CSV files.
 - Unit tests that run without hardware.
 
 ---
@@ -69,21 +78,22 @@ directly over I²C.
 | Item | Detail |
 |------|--------|
 | Board | Analog Devices EVAL-CN0569-PMDZ (Circuit from the Lab CN0569) |
-| Front end | ADPD1080, I²C slave address **0x64**, device ID register reads **0x0A16** |
+| Front end | ADPD1080, I2C slave address **0x64**, device ID register reads **0x0A16** |
 | Sensors | 2 × ADPD2140 four-channel angle-sensitive photodiodes, 25.4 mm (1 in) apart |
-| Light source | IR LED driven by the ADPD1080 (LED1 output, configured by this driver) |
-| Host connector | Pmod I²C (P1), 1 × 6 |
+| Light source | One 850 nm IR LED driven by the ADPD1080 (LED1 output, configured by this driver), about 6 mm from sensor 0 and 19 mm from sensor 1 |
+| Host connector | Pmod I2C (P1), 1 × 6 |
 
 Pmod P1 signals, in pin order: 1 `INT`, 2 `RESET` (not connected), 3 `SCL`,
 4 `SDA`, 5 `GND`, 6 `VCC`. `INT` carries the ADPD1080's **GPIO0** signal; on this
-pin it uses the Pmod `VCC` as its logic level, like the I²C lines.
+pin it uses the Pmod `VCC` as its logic level, like the I2C lines. The ADPD1080
+itself runs at 1.8 V; the board level-shifts the I2C lines and GPIO0 for 3.3 V hosts.
 
 ### Wiring to a Raspberry Pi / CM4 IO board
 
 | Pmod pin | Raspberry Pi |
 |----------|--------------|
-| SDA | GPIO2 (pin 3), I²C1 SDA |
-| SCL | GPIO3 (pin 5), I²C1 SCL |
+| SDA | GPIO2 (pin 3), I2C1 SDA |
+| SCL | GPIO3 (pin 5), I2C1 SCL |
 | VCC | 3.3 V |
 | GND | GND |
 | INT (Pmod pin 1) | Optional: GPIO25 (pin 22) or any free GPIO, 3.3 V logic. Needed only for [interrupt-driven reads](#interrupts-int--gpio0) |
@@ -98,22 +108,62 @@ The driver configures the ADPD1080 exactly like ADI's IIO firmware:
 | 0 – 3 | Slot A | PD1 – PD4 | Sensor 0 |
 | 4 – 7 | Slot B | PD5 – PD8 | Sensor 1 |
 
-Inside each group of four channels `c[0..3]` the hand position is computed as:
+Each ADPD2140 has four photodiode quadrants: **XL** (left), **XR** (right),
+**YT** (top) and **YB** (bottom). According to the EVAL-CN0569-PMDZ user guide
+the second sensor is wired as PD5 = XR, PD6 = XL, PD7 = YB, PD8 = YT. The first
+sensor (PD1 – PD4) is assumed to follow the same pattern, which is also what ADI's
+demo assumes. So, inside each group of four channels `c[0..3]`:
+
+| Channel | Quadrant (assumed for sensor 0, documented for sensor 1) |
+|---------|----------------------------------------------------------|
+| `c[0]` | XR (PD1 / PD5) |
+| `c[1]` | XL (PD2 / PD6) |
+| `c[2]` | YB (PD3 / PD7) |
+| `c[3]` | YT (PD4 / PD8) |
+
+The classic angle-sensor equations from the CN-0569 circuit note use all four
+quadrants:
 
 ```
-x = (c[1] - c[0]) / (c[1] + c[0])
-y = (c[3] - c[2]) / (c[3] + c[2])
-L = c[0] + c[1] + c[2] + c[3]        # total reflected light, grows as the hand gets closer
+L = XL + XR + YT + YB
+X = (XL - XR) / (XL + XR)
+Y = (YT - YB) / (YT + YB)
 ```
 
-`x` and `y` lie in [-1, 1] and `L` is the intensity used for both presence and
-gesture start/end detection.
+**This library does not use them as they are.** `c[0]` (the first channel of
+each sensor) is ignored, because on the board used for development it did not
+behave like the others (see [Known limitations](#known-limitations)). The engine
+computes, with the baseline already removed:
+
+```
+L = c[1] + c[2] + c[3]
+x = (c[2] - c[1]) / (c[2] + c[1])
+y = (c[3] - c[1]) / (c[3] + c[1])
+```
+
+`c[1]` acts as a common reference. `x` and `y` are therefore **not physical
+angles** any more: they are quantities that change consistently with where the hand
+is, which is what swipe classification needs (the direction from start to end).
+Both lie in [-1, 1]. `L` is the intensity used for presence and for gesture
+start/end detection.
+
+### Optical setup
+
+The sensors are measuring reflected LED light, so anything that reflects the LED
+back into them acts like a hand.
+
+- ADI's reference design places a **3D-printed baffle** around each ADPD2140 to limit
+  the incident light to about ±35°; steeper light contaminates the measurement.
+- The ADPD2140 has a visible-light cut-off filter, but sunlight and incandescent
+  lamps also emit infrared. Test your final setup under your real lighting.
+- A quick check: run `python3 demo.py --raw` with no hand in front of the board. The
+  values should be low and steady, and rise when you bring a hand close.
 
 ---
 
 ## Installation
 
-### 1. Enable I²C at 400 kHz
+### 1. Enable I2C at 400 kHz
 
 Add to `/boot/firmware/config.txt` (or `/boot/config.txt` on older images) and reboot:
 
@@ -126,7 +176,7 @@ dtparam=i2c_arm=on,i2c_arm_baudrate=400000
 > wire once the 9th (ACK) bit of each byte is counted. That does not fit in a
 > 100 kHz bus. If you must stay at 100 kHz, run at 128–256 Hz (`--fs 256`).
 
-On a CM4, make sure I²C1 is exposed on your carrier board (GPIO2/GPIO3).
+On a CM4, make sure I2C1 is exposed on your carrier board (GPIO2/GPIO3).
 
 ### 2. Install dependencies
 
@@ -148,8 +198,8 @@ You should see `64` in the table. Without it, check wiring, power and pull-ups.
 
 ## Quick start
 
-1. **Raw check.** Move your hand in front of the sensors and watch the eight
-   channels react:
+1. **Raw check.** With nothing in front of the board the eight channels should be
+   low and steady; move your hand in front of the sensors and watch them react:
 
    ```bash
    python3 demo.py --raw
@@ -188,8 +238,8 @@ You should see `64` in the table. Without it, check wiring, power and pull-ups.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `--bus` | `1` | I²C bus number (`/dev/i2c-N`) |
-| `--addr` | `0x64` | ADPD1080 I²C address |
+| `--bus` | `1` | I2C bus number (`/dev/i2c-N`) |
+| `--addr` | `0x64` | ADPD1080 I2C address |
 | `--fs` | `512` | ADC sample rate in Hz (1–2000) |
 | `--l-thresh` | `1000` | Intensity threshold that starts/ends a gesture |
 | `--d-thresh` | `0.07` | Minimum displacement to count as a swipe (else `CLICK`) |
@@ -208,11 +258,11 @@ You should see `64` in the table. Without it, check wiring, power and pull-ups.
 
 ```
 .
-├── adpd1080.py        # Hardware layer: I²C bus wrapper + ADPD1080 driver
+├── adpd1080.py        # Hardware layer: I2C bus wrapper + ADPD1080 driver
 ├── gesture.py         # Hardware-independent gesture and presence engine
 ├── irq.py             # INT line edge waiting with libgpiod (optional)
 ├── demo.py            # Command-line demo / data recorder
-├── test_cn0569.py     # Unit tests (fake I²C bus, fake GPIO line, synthetic hand movements)
+├── test_cn0569.py     # Unit tests (fake I2C bus, fake GPIO line, synthetic hand movements)
 └── README.md
 ```
 
@@ -222,7 +272,7 @@ You should see `64` in the table. Without it, check wiring, power and pull-ups.
 
 ```
  IR LED ──► hand ──► ADPD2140 ×2 ──► ADPD1080 (pulses LED, integrates, ADC)
-                                        │  I²C (0x64)
+                                        │  I2C (0x64)
                                         ▼
                          adpd1080.py : FIFO → samples (8 × 32 bit)
                                         │  sum of N samples = one "frame"
@@ -261,36 +311,61 @@ burst read returns successive words.
 reproduces `rx()` with an 8-sample buffer in ADI's `pyadi-iio` demo. At 512 Hz
 it produces ~64 frames per second, and the gesture engine runs once per frame.
 
+### Baseline instead of hardware offsets
+
+The CN-0569 circuit note recommends adjusting the ADPD1080's per-channel ADC
+offsets (`SLOTA_CHx_OFFSET` at `0x18`–`0x1B` and `SLOTB_CHx_OFFSET` at
+`0x1E`–`0x21`, default `0x2000`) so that `L ≈ 0` with nothing in front of the sensor.
+This library leaves those registers alone and does it in software instead:
+`GestureEngine.calibrate()` averages frames with no hand present, and every
+frame has that baseline subtracted (clamped at zero) before anything else. In
+experiments, the relation between the offset value and the channel output was not
+linear over the whole range, so hardware calibration was not pursued. Note that
+the chip itself clamps negative results at zero, so a channel whose idle level is
+below zero cannot be recovered by software (see
+[Known limitations](#known-limitations)).
+
 ### Gesture algorithm
 
 Per sensor, for every frame:
 
 1. Subtract the calibrated baseline from each channel (clamped at zero).
-2. Compute `L`, `x`, `y`.
-3. **Start:** `L > l_thresh` while idle. Record the first `(x, y)`.
+2. Compute `L = c[1] + c[2] + c[3]` and `(x, y)` as defined in
+   [Channel mapping](#channel-mapping). `c[0]` is ignored.
+3. **Start:** `L > l_thresh` while idle. The gesture begins; record `(x, y, L)`.
 4. **Track:** while `L > l_thresh`, append `(x, y, L)` to the trajectory.
 5. **End:** `L <= l_thresh` while active. If the gesture lasted at least
    `min_frames` frames after the first one, classify it; otherwise discard it.
-6. **Classify** using the first and last trajectory points `(sx, sy)` → `(ex, ey)`:
+6. **Classify** using the first and last trajectory points `(sx, sy)` → `(ex, ey)`,
+   with `dx = sx - ex` and `dy = sy - ey`:
 
 | Condition | Result |
 |-----------|--------|
-| distance `< d_thresh` | `CLICK` |
-| slope `m = (sy-ey)/(sx-ex)`, `abs(m) > 1`, `sy < ey` | `UP` |
-| `abs(m) > 1`, otherwise | `DOWN` |
-| `abs(m) < 1`, `sx > ex` | `LEFT` |
-| `abs(m) < 1`, otherwise | `RIGHT` |
-| `abs(m) == 1` | `CLICK` |
+| `hypot(dx, dy) < d_thresh` | `CLICK` |
+| otherwise, `abs(dy) > abs(dx)` and `dy < 0` | `DOWN` |
+| otherwise, `abs(dy) > abs(dx)` | `UP` |
+| otherwise, `dx > 0` | `LEFT` |
+| otherwise | `RIGHT` |
+
+`abs(dy) > abs(dx)` is the same test as `abs(m) > 1` for the slope
+`m = dy / dx` in ADI's description, without the division. The end point is the
+last frame *with signal*, not the frame where the signal had already dropped below
+the threshold.
+
+Direction names are defined in the sensor's coordinate system and were
+established empirically; they depend on how the board is mounted (see
+[Remapping directions to your mounting](#remapping-directions-to-your-mounting)).
 
 ### Differences from ADI's reference implementation
 
 | Topic | ADI `adpd2140_gesture_sensor` | This repository |
 |-------|-------------------------------|-----------------|
-| Transport | `pyadi-iio` over a serial IIO server on a microcontroller | Direct I²C from the host |
+| Transport | `pyadi-iio` over a serial IIO server on a microcontroller | Direct I2C from the host |
 | Frame handling | `rx()` is called once per sensor, so each sensor consumes different data | One frame feeds both sensors |
-| Baseline | `avg` is a class attribute shared by all instances | Per-instance baseline |
+| Baseline | `avg` is a class attribute shared by all instances | Per-instance baseline, subtracted frame by frame |
 | Short gestures | Leave the "active" flag set with a stale start point | Discarded |
 | End position | Taken on the frame where the signal already dropped below the threshold, where `x`/`y` are dominated by noise | Last frame **with** signal |
+| Position | Uses all four quadrants of each sensor | Ignores the first channel of each sensor and uses `c[1]` as a common reference |
 | Trajectory | Not kept | Returned with every gesture |
 | Presence | Not available | Built in, with hysteresis |
 
@@ -336,8 +411,9 @@ methods can be used instead, which is how the unit tests simulate the chip:
 | `set_field(reg, mask, value)` | Read-modify-write of a bit field |
 | `set_mode(mode)` | `MODE_STANDBY` (0), `MODE_PROGRAM` (1), `MODE_NORMAL` (2) |
 
-`fifo_burst=True` reads the whole FIFO payload with one long I²C read on
-register `0x60`. With `False` it reads one word per transaction.
+`fifo_burst=True` reads the whole FIFO payload with one long I2C read on
+register `0x60`; this is the default and it returned coherent 8-channel data on
+the development board. With `False` it reads one word per transaction.
 
 ### Initialisation sequence
 
@@ -353,15 +429,22 @@ register `0x60`. With `False` it reads one word per transaction.
 6. `PD_LED_SELECT ← 0x0455`: LED1 in both slots, slot A on PD1–4, slot B on PD5–8.
 7. `NUM_AVG ← 0` (no averaging).
 8. `INT_SEQ_A`, `INT_SEQ_B` `[3:0] ← 0x9` (chop order inverted / non-inverted / non-inverted / inverted).
-9. `ILED1_COARSE ← 0x2036` (coarse 6, slew 3, scale bit set).
+9. `ILED1_COARSE`: coarse 6, slew 3, scale bit set. The other bits keep their reset
+   value, so the register reads back `0x3036`.
 10. `SLOTA_NUMPULSES`, `SLOTB_NUMPULSES ← 0x040E` (4 pulses, period `0xE`, ~15 µs).
 11. `SLOTA_AFE_WINDOW`, `SLOTB_AFE_WINDOW ← 0x22F0` (width 4, offset `0x2F0`).
 12. `MATH ← 0x0544` (chop filter configuration matching the integrator order).
 13. 32 MHz clock calibration.
 14. `FSAMPLE` from the requested sample rate.
 
+The TIA/AFE registers (`0x42`–`0x45`), the LED pulse registers (`0x30`, `0x35`)
+and the ADC offsets (`0x18`–`0x1B`, `0x1E`–`0x21`) are left at their reset values.
 The 32 kHz clock trim that ADI's firmware performs by counting GPIO0 pulses is
 **not** implemented; it only affects the absolute accuracy of the sample rate.
+
+On a board running this sequence, a register dump (`0x00`–`0x5F`) matches the
+values above: `SLOT_EN = 0x31B9`, `PD_LED_SELECT = 0x0455`, `FSAMPLE = 0x000F`,
+`MATH = 0x0544`.
 
 ---
 
@@ -377,18 +460,20 @@ each field. All registers are 16 bits wide and are transferred MSB first.
 | `0x01` | `INT_MASK` | bit 8 FIFO, bit 6 slot B, bit 5 slot A. **1 = masked, 0 = enabled** | `enable_*_interrupt()` clear the bit, `disable_interrupts()` sets them |
 | `0x02` | `GPIO_DRV` | GPIO0: bit 0 polarity (1 = active low), bit 1 drive (1 = drive only when asserted), bit 2 pin enable. GPIO1: bit 8 polarity, bit 9 drive | `configure_interrupt_pin()`: active high, always driven, enabled |
 | `0x06` | `FIFO_THRESH` | `[13:8]` FIFO interrupt threshold in 16-bit words (max 63) | `enable_fifo_interrupt()`: `packets * 16 - 1` |
-| `0x0B` | `GPIO_CTRL` | GPIO0 function `[4:0]`, GPIO1 function `[12:8]`; `0` = ADPD103-compatible INT, `1` = interrupt function from `INT_MASK` | `1` for the selected pin |
 | `0x08` | `DEVID` | Device ID | Read only; expected `0x0A16` |
 | `0x0A` | `CLK_RATIO` | `[11:0]` 32 MHz clock ratio measurement | Read during clock calibration |
+| `0x0B` | `GPIO_CTRL` | GPIO0 function `[4:0]`, GPIO1 function `[12:8]`; `0` = ADPD103-compatible INT, `1` = interrupt function from `INT_MASK` | `1` for the selected pin |
 | `0x0F` | `SW_RESET` | bit 0 | `1` |
 | `0x10` | `MODE` | `[1:0]`: 0 standby, 1 program, 2 normal | Changed by `set_mode()` |
-| `0x11` | `SLOT_EN` | bit 0 slot A enable; `[4:2]` slot A FIFO mode; bit 5 slot B enable; `[8:6]` slot B FIFO mode; bit 12 `FIFO_OVRN_PREVENT`; bit 13 `RDOUT_MODE` | Slots on, FIFO mode `6` (32-bit × 4 ch) for both, bits 12 and 13 set |
+| `0x11` | `SLOT_EN` | bit 0 slot A enable; `[4:2]` slot A FIFO mode; bit 5 slot B enable; `[8:6]` slot B FIFO mode; bit 12 `FIFO_OVRN_PREVENT`; bit 13 `RDOUT_MODE` | Slots on, FIFO mode `6` (32-bit × 4 ch) for both, bits 12 and 13 set (reads back `0x31B9`) |
 | `0x12` | `FSAMPLE` | Sample period divider | `32000 // (fs_hz * 4)` → `15` at 512 Hz |
 | `0x14` | `PD_LED_SELECT` | `[1:0]` slot A LED; `[3:2]` slot B LED; `[7:4]` slot A PD; `[11:8]` slot B PD | `0x0455` (A: LED1, PD sel 5; B: LED1, PD sel 4) |
 | `0x15` | `NUM_AVG` | Averaging per slot | `0` |
 | `0x17` | `INT_SEQ_A` | `[3:0]` integration (chop) order, slot A | `0x9` |
+| `0x18`–`0x1B` | `SLOTA_CHx_OFFSET` | ADC offset per channel, slot A | Not written (reset value `0x2000`) |
 | `0x1D` | `INT_SEQ_B` | `[3:0]` integration (chop) order, slot B | `0x9` |
-| `0x23` | `ILED1_COARSE` | `[3:0]` coarse current; `[6:4]` slew; bit 13 scale | `0x2036` |
+| `0x1E`–`0x21` | `SLOTB_CHx_OFFSET` | ADC offset per channel, slot B | Not written (reset value `0x2000`) |
+| `0x23` | `ILED1_COARSE` | `[3:0]` coarse current; `[6:4]` slew; bit 13 scale | Coarse 6, slew 3, scale set (reads back `0x3036`) |
 | `0x31` | `SLOTA_NUMPULSES` | `[15:8]` pulses; `[7:0]` pulse period | `0x040E` |
 | `0x36` | `SLOTB_NUMPULSES` | `[15:8]` pulses; `[7:0]` pulse period | `0x040E` |
 | `0x39` | `SLOTA_AFE_WINDOW` | `[15:11]` width; `[10:0]` offset | `0x22F0` |
@@ -401,7 +486,7 @@ each field. All registers are 16 bits wide and are transferred MSB first.
 | `0x5F` | `DATA_ACCESS_CTL` | bit 0 digital clock enable | Set and cleared during clock calibration |
 | `0x60` | `FIFO_ACCESS` | FIFO data port (16-bit words); the address does not increment, each word read advances through the FIFO | Read in bursts |
 
-### I²C transaction format
+### I2C transaction format
 
 ```
 Write register : [ADDR+W] [reg] [value_hi] [value_lo]
@@ -462,8 +547,11 @@ Values match the numbering used in ADI's demo.
 | `process_frame(frame, t=None) -> list[Event]` | Feed one frame manually (used by tests and CSV replay) |
 | `run(should_stop=lambda: False)` | Read frames and process them until `should_stop()` returns `True` |
 
-`SensorTracker`, `position()` and `classify()` are also public, in case you
-want to reuse part of the algorithm.
+`SensorTracker` (one per ADPD2140), `position()` and `classify()` are also public,
+in case you want to reuse part of the algorithm. `position()` ignores `c[0]` and
+returns `(0.0, 0.0)` when there is no signal.
+
+Presence is derived from the larger of the two sensors' intensity `L`.
 
 ---
 
@@ -507,7 +595,8 @@ finally:
 Every swipe is seen by both ADPD2140 sensors, so you normally get one event with
 `sensor == 0` and one with `sensor == 1`. Options:
 
-- Use only one sensor, as above.
+- Use only one sensor, as above. Sensor 1 sits 19 mm from the LED and sees a weaker
+  signal than sensor 0, so `l_thresh` may need to be different for each.
 - Require agreement between both sensors before acting:
 
 ```python
@@ -552,9 +641,8 @@ def on_event(e):
         gpio_or_app_signal(e.kind == "presence")
 ```
 
-Presence is derived from the larger of the two sensors' intensity, with
-hysteresis (`presence_on`/`presence_off`) and debouncing (`*_frames`) so brief
-flicker does not toggle it.
+Presence uses hysteresis (`presence_on`/`presence_off`) and debouncing (`*_frames`)
+so brief flicker does not toggle it.
 
 ### Replaying a recording (no hardware)
 
@@ -562,7 +650,7 @@ flicker does not toggle it.
 import csv
 from gesture import GestureEngine
 
-frames = [[int(v) for v in row[1:]] for row in list(csv.reader(open("session1.csv")))[1:]]
+frames = [[int(float(v)) for v in row[1:]] for row in list(csv.reader(open("session1.csv")))[1:]]
 it = iter(frames)
 engine = GestureEngine(lambda: next(it), print)
 engine.baseline = frames[0]            # or average the first frames
@@ -573,6 +661,10 @@ for f in frames:
 ---
 
 ## Interrupts (INT / GPIO0)
+
+> **Experimental.** Everything in this section is implemented and unit-tested with a
+> simulated chip and a fake `gpiod` module, but has **not been validated on real
+> hardware**. Verify the edge polarity and levels with `gpiomon` or a scope first.
 
 ### What the chip offers
 
@@ -593,12 +685,12 @@ until data arrives instead of polling `STATUS` in a loop.
 ### On the board
 
 - **Pmod pin 1, `INT`, is the ADPD1080 GPIO0.** On this pin the signal uses the
-  Pmod `VCC` (3.3 V from the Pi) as its logic level, like the I²C lines.
+  Pmod `VCC` (3.3 V from the Pi) as its logic level, like the I2C lines.
 - GPIO0 and GPIO1 are also available on test points, connected directly to the
   ADPD1080 pins, so **those are 1.8 V signals:** the data sheet only guarantees
-  compatibility with a 1.8 V supply and rates the GPIO pins at −0.3 V to +2.2 V. Do not connect a test point to a 3.3 V input
-  without a level translator. The driver can route the interrupt to GPIO1, but
-  only GPIO0 reaches the Pmod connector.
+  compatibility with a 1.8 V supply and rates the GPIO pins at −0.3 V to +2.2 V.
+  Do not connect a test point to a 3.3 V input without a level translator. The
+  driver can route the interrupt to GPIO1, but only GPIO0 reaches the Pmod connector.
 - Some controller boards leave the Pmod `INT` pin unconnected; on the Pi you wire it
   yourself, as ADI does with a breadboard wire on the EVAL-ADICUP3029.
 
@@ -607,7 +699,7 @@ Wiring:
 | Pmod P1 | Raspberry Pi / CM4 |
 |---------|--------------------|
 | Pin 1 INT | GPIO25 (pin 22), or any free GPIO |
-| Pin 5 GND | GND (already connected for I²C) |
+| Pin 5 GND | GND (already connected for I2C) |
 
 ### Configuration
 
@@ -663,7 +755,7 @@ for new data once the interrupt fires).
 | 3 | 171 / s | ~2.0 ms |
 
 Fewer wake-ups mean less overhead, but the host has less time to react. With
-`packets=2` the I²C traffic is the same as with polling; the gain is that the
+`packets=2` the I2C traffic is the same as with polling; the gain is that the
 process sleeps until the data is there, instead of waking every 0.5 ms to poll
 `STATUS`, and that it is woken as soon as the data is ready.
 
@@ -740,16 +832,32 @@ rate while sampling requires going through program mode, and that live switch is
 | Symptom | What to adjust |
 |---------|----------------|
 | Gestures never trigger | Lower `l_thresh`. Use `demo.py --raw` and compare channel values with and without a hand at your working distance |
-| Constant false triggers | Raise `l_thresh` and/or `presence_on`; recalibrate with nothing in front of the sensor; check for strong sunlight or IR sources |
+| Constant false triggers | Raise `l_thresh` and/or `presence_on`; recalibrate with nothing in front of the sensor; check for reflections from a nearby lid or window, strong sunlight or IR sources |
 | Small movements classified as `CLICK` | Lower `d_thresh` |
 | Wobbly gestures classified as `CLICK` | Raise `d_thresh` |
+| Direction is noisy or random for slow, weak gestures | Raise `l_thresh`: `x` and `y` are computed from very small values at the start and end of a gesture, so they are only reliable when `L` is well above the noise |
 | Fast swipes are missed | Raise the sample rate (`--fs`) or lower `min_frames` |
 | Slow hand movements split into two gestures | Lower `l_thresh` slightly or add hold time before declaring the end |
 | Presence flickers | Increase `presence_off_frames` or widen the gap between `presence_on` and `presence_off` |
+| Sensor 1 reacts later than sensor 0 | It is further from the LED and sees less light; use a lower `l_thresh` for it (create separate trackers or process its events differently) |
 
-LED current (`ILED1_COARSE`) and the integrator window can be changed through
-`set_field()` after `init()` while the chip is in program mode, to match your
-working distance. Put the chip back in normal mode with `start()` afterwards.
+The numbers depend on distance, LED current and the optical environment. Measure
+the idle noise and the hand signal at your working distance with `demo.py --raw`,
+and choose `l_thresh` comfortably above the noise but well below the hand signal.
+
+LED current (`ILED1_COARSE`) can be changed after `init()`, while the chip is
+still in program mode, and normal mode restored with `start()`:
+
+```python
+from adpd1080 import REG_ILED1_COARSE
+
+dev.init()
+dev.set_field(REG_ILED1_COARSE, 0x000F, 4)    # coarse current 0..15 (init() uses 6)
+dev.start()
+```
+
+A lower current reduces both the useful signal and any direct reflection of the
+LED, which helps if the channels saturate at your working distance.
 
 ---
 
@@ -781,13 +889,14 @@ def on_event(e):
 ```
 
 On synthetic circular trajectories this returns `ccw` for one direction and
-`cw` for the other, and `None` for straight swipes. Which physical direction is
-"ccw" depends on the sensor orientation, so verify it with a real hand and
-flip the labels if needed. The `min_area` threshold must also be tuned on real data.
+`cw` for the other, and `None` for straight swipes. It has not been tried with a
+real hand yet. Which physical direction is "ccw" depends on the sensor orientation,
+so verify it and flip the labels if needed. The `min_area` threshold must also be
+tuned on real data.
 
 For more gestures or better robustness (several users, distances, lighting),
 record labelled data with `--record` and train a small classifier (1-D CNN, GRU
-or a random forest on hand-crafted features) using the 8 baseline-subtracted
+or a random forest on hand-crafted features) using the baseline-subtracted
 channels, normalised by their sum so the distance dependence is reduced. Always
 include a "no gesture" class, and use the intensity-based start/end detection to
 cut the input windows.
@@ -821,7 +930,9 @@ They cover:
   The real GPIO access needs hardware.
 
 These tests use a simulated chip and synthetic hand movements; they prove that
-the code is self-consistent, not that it matches the physical device.
+the code is self-consistent, not that it matches the physical device. The
+real-hardware findings described in this README (a lid reflecting the LED, a
+misbehaving first channel) are exactly the kind of problem they cannot catch.
 
 ---
 
@@ -829,14 +940,16 @@ the code is self-consistent, not that it matches the physical device.
 
 | Problem | Likely cause / fix |
 |---------|--------------------|
-| `i2cdetect` does not show `0x64` | Wiring, power (3.3 V), I²C not enabled, wrong bus number |
+| `i2cdetect` does not show `0x64` | Wiring, power (3.3 V), I2C not enabled, wrong bus number |
 | `RuntimeError: unexpected DEVID` | A different device answers at the address, or the bus is corrupted. Check with `i2cget -y 1 0x64 0x08 w` (the byte order will be swapped by `i2cget`) |
 | `TimeoutError` while reading samples | The chip is not in normal mode (`start()` not called), the sample clock is disabled, or the FIFO is not being filled |
-| FIFO overruns / stuttering data | The FIFO holds only 4 samples (7.8 ms at 512 Hz). I²C too slow: enable 400 kHz or reduce `--fs`; avoid heavy work between frames; use interrupts so the read starts as soon as data is ready |
+| FIFO overruns / stuttering data | The FIFO holds only 4 samples (7.8 ms at 512 Hz). I2C too slow: enable 400 kHz or reduce `--fs`; avoid heavy work between frames; use interrupts so the read starts as soon as data is ready |
 | `irq_timeouts` keeps growing / `--int-gpio` shows stutter | No edge reaches the GPIO: wrong BCM number or chip, INT not wired, polarity mismatch (try `--int-active-low` and check `gpiomon`), or `use_interrupt()` was not called |
 | Interrupt line stays asserted | The FIFO is not being read, or the threshold is below the data you leave in the FIFO; read complete samples after every edge |
 | `ModuleNotFoundError: gpiod`, or `AttributeError` on `gpiod.request_lines` | Install the v2 bindings with `pip install gpiod`; the older v1 API has different function names |
 | Channels look like ramps or repeating register values | Not expected: the data sheet says `FIFO_ACCESS` advances through the FIFO on every word read. If it happens on your device, run with `--no-burst` (`fifo_burst=False`) and report it |
+| Idle values are very large with no hand, or most channels read zero | Something reflects the LED into the sensors: a lid, window or enclosure wall close to the board. Remove it, add baffles around the ADPD2140 sensors, or move the window away and tilt it |
+| One channel reads zero (or moves the wrong way) no matter what | The ADPD1080 clamps negative results at zero. See the first-channel note under [Known limitations](#known-limitations); the library already ignores `c[0]` of each sensor |
 | All channels are near zero | LED current too low for your distance, board covered, or `init()` did not run |
 | Channels saturate | Hand too close or LED current too high; lower `ILED1_COARSE` |
 | Left/right or up/down inverted | Board orientation; remap in your application (see above) |
@@ -846,15 +959,28 @@ the code is self-consistent, not that it matches the physical device.
 
 ## Known limitations
 
-- **No hardware validation yet.** Register values come from ADI's official
-  firmware, but this exact Python port has only been exercised against a simulated device.
-- **Burst FIFO reads** are consistent with the data sheet (`FIFO_ACCESS` advances
-  through the FIFO), but have not been confirmed on hardware; `--no-burst` is the fallback.
-- **Interrupts are implemented but untested on hardware.** The register
-  behaviour follows the ADPD1080/ADPD1081 data sheet (Rev. C) and ADI's no-OS driver,
-  which has no interrupt example to compare with. The edge polarity, the drive mode
-  and the level translation on the board's INT pin should be verified with `gpiomon`
-  or a scope. The GPIO code is exercised only with a fake `gpiod` module.
+- **The first channel of each sensor is ignored.** On the board used for
+  development, channel 0 (PD1) idled at about 950 counts (measured with the ADC
+  offsets at 0) and dropped to zero as soon as light arrived, i.e. it behaved
+  opposite to the other seven; with the output clamped at zero its information is
+  lost for anything but the faintest signals. Channel 4 (PD5) was also the noisiest
+  in the captures. The cause is not known (this board, the configuration, or the
+  hardware). The algorithm therefore uses the remaining three channels of each
+  sensor, which gives a cruder position than the four-quadrant equations. Reports
+  from other boards are welcome.
+- **Positions are not angles.** `x` and `y` are consistent with the hand position
+  but are not the angles from the circuit note.
+- **Direction labels are empirical.** They depend on the board orientation and on
+  the assumed photodiode mapping of sensor 0.
+- **Limited hardware validation.** Polled reads and swipe/click detection have been
+  run on a CM4 with the real board. Interrupt-driven reads and the slot-data
+  interrupts have not; the GPIO code is exercised only with a fake `gpiod` module.
+  The edge polarity, the drive mode and the level translation on the board's INT
+  pin should be verified with `gpiomon` or a scope.
+- **Burst FIFO reads** are the default and gave coherent data on the board;
+  `--no-burst` remains as a fallback.
+- **Software baseline only.** The ADC offset registers are not adjusted; channels
+  whose idle level is below zero stay clamped.
 - **Small FIFO.** 128 bytes = 4 samples. A host that cannot service the FIFO within a few
   milliseconds loses samples silently (the chip drops data that does not fit).
 - **No hardware presence interrupt.** The chip's interrupt signals data, not presence.
@@ -866,7 +992,7 @@ the code is self-consistent, not that it matches the physical device.
   depend on distance, LED current and ambient light.
 - **Optical limits.** The sensor sees the reflected light centroid, not the shape of
   the hand. Very small circular motions, or a hand that fills the whole field
-  of view, lose contrast.
+  of view, lose contrast. See [Optical setup](#optical-setup) for reflections.
 - **Linux timing.** Python and the Linux scheduler are not real-time. At high
   sample rates, keep the main loop light, or run it in its own thread/process.
 
@@ -878,12 +1004,10 @@ the code is self-consistent, not that it matches the physical device.
   Analog Devices' [no-OS](https://github.com/analogdevicesinc/no-OS) repository
   (`drivers/photo-electronic/adpd188`, `projects/iio_adpd1080`), BSD-3-Clause.
 - Interrupt behaviour (FIFO threshold, slot flags, GPIO configuration) follows the
-  ADPD1080/ADPD1081 data sheet, Rev. C, and the EVAL-CN0569-PMDZ user guide.
-- The gesture algorithm follows the `adpd2140_gesture_sensor` class from
+  ADPD1080/ADPD1081 data sheet, Rev. C, and the
+  [EVAL-CN0569-PMDZ user guide](https://wiki.analog.com/resources/eval/user-guides/circuits-from-the-lab/cn0569).
+- The gesture algorithm follows the circuit note
+  [CN-0569](https://www.analog.com/CN0569) and the `adpd2140_gesture_sensor` class from
   Analog Devices' `pyadi-iio` (ADIBSD), with the changes listed above.
 - EVAL-CN0569-PMDZ, ADPD1080 and ADPD2140 are products of Analog Devices, Inc.
   This project is not affiliated with or endorsed by Analog Devices.
-
-Licence for the code in this repository: **to be defined by the repository
-owner**. Keep ADI's copyright and BSD-3-Clause notices for the parts derived
-from their sources.
