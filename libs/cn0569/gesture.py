@@ -4,6 +4,9 @@ Port of ADI's algorithm (adpd2140_gesture_sensor in pyadi-iio), decoupled from
 the hardware: it works on "frames" of 8 integers (channels 0-3 = sensor 0,
 4-7 = sensor 1).
 
+Channel mapping per ADPD2140 on the CN0569 (Figure 1, CN-0569):
+  c[0] = XR, c[1] = XL, c[2] = YB, c[3] = YT
+
 Intentional changes with respect to the original:
   * Both sensors are processed with the SAME frame (the original calls rx()
     twice and each call consumes different data).
@@ -27,17 +30,18 @@ class Gesture(IntEnum):  # same numbering as ADI's demo
     CLICK = 0
     UP = 1
     DOWN = 2
-    LEFT = 3 
+    LEFT = 3
     RIGHT = 4
 
 
 def position(c):
-    """x = (c2-c1)/(c2+c1), y = (c3-c1)/(c3+c1); 0.0 if there is no signal.
-    Ignores c[0] (offset noise)."""
-    sx = c[2] + c[1]
-    sy = c[3] + c[1]
-    x = (c[2] - c[1]) / sx if sx else 0.0
-    y = (c[3] - c[1]) / sy if sy else 0.0
+    """x = (XL - XR)/(XL + XR), y = (YT - YB)/(YT + YB); 0.0 if there is no signal.
+    CN0569 mapping: c[0]=XR, c[1]=XL, c[2]=YB, c[3]=YT."""
+    xr, xl, yb, yt = c[0], c[1], c[2], c[3]
+    sx = xl + xr
+    sy = yt + yb
+    x = (xl - xr) / sx if sx else 0.0
+    y = (yt - yb) / sy if sy else 0.0
     return x, y
 
 
@@ -50,10 +54,10 @@ def classify(start, end, d_thresh):
     # Pendiente en (x, y) = (dx, dy)
     dx = sx - ex
     dy = sy - ey
-    # UP/DOWN si dy > |dx| (cambio vertical > horizontal)
-    # LEFT/RIGHT si |dx| > dy (cambio horizontal > vertical)
+    # UP/DOWN si |dy| > |dx| (cambio vertical > horizontal)
+    # LEFT/RIGHT si |dx| >= |dy| (cambio horizontal >= vertical)
     if abs(dy) > abs(dx):
-        return Gesture.DOWN if dy < 0 else Gesture.UP
+        return Gesture.UP if dy < 0 else Gesture.DOWN
     else:
         return Gesture.LEFT if dx > 0 else Gesture.RIGHT
 
@@ -72,7 +76,7 @@ class SensorTracker:
         self.last_trajectory: List[Tuple[float, float, int]] = []
 
     def update(self, v) -> Optional[Gesture]:
-        self.level = L = sum(v[1:])  # Ignore channel 0 (offset noise)
+        self.level = L = v[0] + v[1] + v[2] + v[3]  # XR + XL + YB + YT
         if L > self.l_thresh:
             x, y = position(v)
             if not self.active:

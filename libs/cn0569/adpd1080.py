@@ -42,22 +42,33 @@ REG_FSAMPLE = 0x12
 REG_PD_LED_SELECT = 0x14
 REG_NUM_AVG = 0x15
 REG_INT_SEQ_A = 0x17
+REG_SLOTA_CH1_OFFSET = 0x18
 REG_INT_SEQ_B = 0x1D
+REG_SLOTB_CH1_OFFSET = 0x1E
 REG_ILED1_COARSE = 0x23
 REG_SLOTA_NUMPULSES = 0x31
 REG_SLOTB_NUMPULSES = 0x36
 REG_SLOTA_AFE_WINDOW = 0x39
 REG_SLOTB_AFE_WINDOW = 0x3B
+REG_SLOTA_TIA_CFG = 0x42
+REG_SLOTB_TIA_CFG = 0x44
 REG_SAMPLE_CLK = 0x4B
 REG_CLK32M_ADJUST = 0x4D
 REG_EXT_SYNC_SEL = 0x4F
 REG_CLK32M_CAL_EN = 0x50
+REG_AFE_PWR_CFG2 = 0x54
 REG_MATH = 0x58
 REG_DATA_ACCESS_CTL = 0x5F
 REG_FIFO_ACCESS = 0x60
 
 MODE_STANDBY, MODE_PROGRAM, MODE_NORMAL = 0, 1, 2
 FIFO_32BIT_4CHAN = 0x6
+
+# TIA feedback resistor settings (Table 39 & Table 40)
+TIA_GAIN_200K = 0
+TIA_GAIN_100K = 1
+TIA_GAIN_50K = 2
+TIA_GAIN_25K = 3
 
 NUM_CHANNELS = 8
 WORDS_PER_SAMPLE = 16
@@ -108,14 +119,27 @@ def _shift(mask):
 
 
 class ADPD1080:
-    def __init__(self, bus, fs_hz=512, fifo_burst=True):
+    def __init__(
+        self,
+        bus,
+        fs_hz=512,
+        fifo_burst=True,
+        slota_tia_gain=TIA_GAIN_50K,
+        slotb_tia_gain=TIA_GAIN_200K,
+        calibrate_clk32m=True,
+    ):
         """bus: object providing read_words(reg, count) and write_word(reg, val).
         fifo_burst: read the FIFO with a single long transaction on register 0x60.
         If the data looks inconsistent, set it to False (one word per read, slower).
+        slota_tia_gain / slotb_tia_gain: TIA_GAIN_200K..TIA_GAIN_25K. Slot A defaults
+        to 50 kOhm because sensor 0 sits 6 mm from the LED and clips at 200 kOhm.
         """
         self.bus = bus
         self.fs_hz = fs_hz
         self.fifo_burst = fifo_burst
+        self.slota_tia_gain = slota_tia_gain
+        self.slotb_tia_gain = slotb_tia_gain
+        self._calibrate_clk32m = calibrate_clk32m
         self._wait = None              # set by use_interrupt()
         self.interrupt_poll_s = 0.05   # safety-net timeout for each interrupt wait
         self.irq_timeouts = 0          # waits that expired without an edge
@@ -187,23 +211,35 @@ class ADPD1080:
         self.set_field(REG_INT_SEQ_A, 0x000F, 0x9)
         self.set_field(REG_INT_SEQ_B, 0x000F, 0x9)
 
+        # Data sheet p. 40: ADC offset registers must be 0 in integrator chop mode
+        for c in range(4):
+            self.reg_write(REG_SLOTA_CH1_OFFSET + c, 0x0000)
+            self.reg_write(REG_SLOTB_CH1_OFFSET + c, 0x0000)
+
         # IR LED current (LED1): coarse=6, slew=3, scale=1
         v = self.reg_read(REG_ILED1_COARSE)
         v &= ~(0x000F | 0x0070)
         v |= 6 | (3 << 4) | 0x2000
         self.reg_write(REG_ILED1_COARSE, v)
 
-        # 4 pulses per slot, period 0xE (15 us)
+        # 4 pulses per slot, period 0x13 (19 us: minimum for AFE_WIDTH=4 us, Table 15)
         self.set_field(REG_SLOTA_NUMPULSES, 0xFF00, 4)
-        self.set_field(REG_SLOTA_NUMPULSES, 0x00FF, 0xE)
+        self.set_field(REG_SLOTA_NUMPULSES, 0x00FF, 0x13)
         self.set_field(REG_SLOTB_NUMPULSES, 0xFF00, 4)
-        self.set_field(REG_SLOTB_NUMPULSES, 0x00FF, 0xE)
+        self.set_field(REG_SLOTB_NUMPULSES, 0x00FF, 0x13)
 
         # Integrator window
         self.set_field(REG_SLOTA_AFE_WINDOW, 0xF800, 4)
         self.set_field(REG_SLOTA_AFE_WINDOW, 0x07FF, 0x2F0)
         self.set_field(REG_SLOTB_AFE_WINDOW, 0xF800, 4)
         self.set_field(REG_SLOTB_AFE_WINDOW, 0x07FF, 0x2F0)
+
+        # TIA feedback gain per slot
+        self.set_field(REG_SLOTA_TIA_CFG, 0x0003, self.slota_tia_gain)
+        self.set_field(REG_SLOTB_TIA_CFG, 0x0003, self.slotb_tia_gain)
+
+        # ~250 mV photodiode reverse bias in both slots (data sheet p. 39, Table 38)
+        self.reg_write(REG_AFE_PWR_CFG2, 0x0AA0)
 
         # Math: chop inverted, non-inverted, non-inverted, inverted
         self.set_field(REG_MATH, 0x0C00, 1)  # MATH34_B
@@ -214,17 +250,24 @@ class ADPD1080:
         # NOTE: ADI's demo also trims the 32 kHz clock by counting GPIO0 pulses.
         # It is omitted here: it only affects the accuracy of fs, not the gestures.
 
-        self.calibrate_clk32m()
+        if self._calibrate_clk32m:
+            self.calibrate_clk32m()
         self.set_sample_rate(self.fs_hz)
 
-    def calibrate_clk32m(self):
+    def calibrate_clk32m(self, iterations=3):
+        # Data sheet p. 36: start from 0x98 and adjust by Clock Error / 112 kHz
+        adj = 0x98
+        self.reg_write(REG_CLK32M_ADJUST, adj)
         self.set_field(REG_DATA_ACCESS_CTL, 0x0001, 1)
-        self.set_field(REG_CLK32M_CAL_EN, 0x0020, 1)
-        time.sleep(0.001)
-        ratio = self.reg_read(REG_CLK_RATIO) & 0x0FFF
-        clk_error = 32000000.0 * (1.0 - ratio / 2000.0)
-        self.reg_write(REG_CLK32M_ADJUST, int(clk_error / 112000) & 0x00FF)
-        self.set_field(REG_CLK32M_CAL_EN, 0x0020, 0)
+        for _ in range(iterations):
+            self.set_field(REG_CLK32M_CAL_EN, 0x0020, 1)
+            time.sleep(0.001)
+            ratio = self.reg_read(REG_CLK_RATIO) & 0x0FFF
+            clk_error = 32000000.0 * (1.0 - ratio / 2000.0)
+            delta = int(round(clk_error / 112000.0))
+            adj = max(0, min(255, adj + delta))
+            self.reg_write(REG_CLK32M_ADJUST, adj)
+            self.set_field(REG_CLK32M_CAL_EN, 0x0020, 0)
         self.set_field(REG_DATA_ACCESS_CTL, 0x0001, 0)
 
     def set_sample_rate(self, fs_hz):
@@ -359,7 +402,6 @@ class ADPD1080:
                 continue
             take = min(avail, n - len(out))
             words = self._read_fifo_words(take * WORDS_PER_SAMPLE)
-            ## print([hex(w) for w in words])
             for i in range(take):
                 out.append(
                     self.parse_sample(
