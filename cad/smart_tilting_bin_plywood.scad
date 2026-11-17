@@ -56,7 +56,7 @@
  */
 
 // ------------------------------------------------------------------ PARAMETERS
-part        = "yoke_motors";   // "assembly","tray","beam","yoke","base","counterweight","camera_support", and for yoke_style="compact": "left_arm","cradle", "ply_cutsheet" (2D, for laser/DXF/SVG), "hub_insert" (printed), "base_motor_switches", "yoke_motors"
+part        = "yoke_motors";   // "assembly","tray","beam","yoke","base","counterweight","camera_support", and for yoke_style="compact": "left_arm","cradle", "ply_cutsheet" (2D, for laser/DXF/SVG), "hub_insert" (printed), "beam_exploded", "yoke_exploded", "arms_exploded", "cradle_exploded", "cradle_servo_exploded", "base_motor_switches", "yoke_motors"
 yoke_style  = "wide";       // "wide": tray between wide arms, servo on the yoke (rotating part)
                                // "compact": short yoke with a central pedestal, tray above it,
                                //            servo inside the tilting assembly (less inertia on the stepper)
@@ -700,6 +700,62 @@ module beam_ply() {
 }
 if (ply_beam && compact) echo(str("PLYWOOD BEAM: cut the shaft to ", pin_len, " mm (", pin_out, " out, ", pin_in, " glued in). Tray bolts M3x20 (min. ", beam_h/2+hub_h+tray_t + (beam_h/2-ply_t) + 2.4, " mm), counterweight bolts M3x35 (min. ", cw_out + beam_h/2 + (beam_h/2-ply_t) + 2.4, " mm), 2+2 M3 nuts."));
 
+
+// ---- Exploded views for the assembly instructions: part = "yoke_exploded", "arms_exploded", "cradle_exploded"
+module bolt_vis(l=12)  { color("dimgray") { cylinder(d=3, h=l, $fn=16); translate([0,0,l]) cylinder(d=5.5, h=2.4, $fn=20); } }  // M3 screw: tip at z=0, head up
+module nut_vis()       { color("dimgray") rotate(30) cylinder(d=5.5/cos(30), h=2.4, $fn=6); }
+
+module yoke_exploded() {      // hub (2 discs + printed insert) + bar plate + bar ribs
+    color("darkorange") translate([0,0,-56]) hub_insert();                                              // 5: insert (printed)
+    color("burlywood")  translate([0,0,-34]) translate([0,0,yk_h1]) linear_extrude(ply_t) yk_hub1_2d(); // 1: hub layer 1 (cam lobe)
+    color("burlywood")  translate([0,0,-18]) translate([0,0,yk_h2]) linear_extrude(ply_t) yk_hub2_2d(); // 2: hub layer 2 (notch)
+    color("burlywood")  translate([0,0,yk_bl]) linear_extrude(ply_t) yk_bar_2d();                       // 3: bar plate
+    color("peru") translate([0,0,14]) for (y=[-yk_w/2, yk_w/2-ply_t]) translate([-AX, y, yk_bt]) cube([2*AX, ply_t, yk_rib_h]);   // 4: 2 ribs
+    color("dimgray") translate([30,0,yk_grub_z-18]) rotate([0,-90,0]) { cylinder(d=3, h=6, $fn=16); }   // M3 grub screw (through the notch)
+}
+
+module arm_pieces_exploded(s, e=14) {
+    if (s > 0) {
+        color("burlywood") translate([e,0,0])   ex_yz(AX, ply_t) arm_plate_r_2d();
+        color("burlywood") translate([2*e,0,0]) ex_yz(AX+ply_t, ply_t) arm_cover_2d();
+        color("peru") translate([2*e,0,0]) for (y=[-arm_w/2, arm_w/2-ply_t]) translate([AX+ply_t, y, arm_rib_z0]) cube([arm_rib_h, ply_t, arm_rib_r_L]);
+    } else {
+        color("burlywood") translate([-e,0,0])  ex_yz(arm_x_out, ply_t) arm_plate_2d();
+        color("peru") translate([-2*e,0,0]) for (y=[-arm_w/2, arm_w/2-ply_t]) translate([arm_x_out-arm_rib_h, y, arm_rib_z0]) cube([arm_rib_h, ply_t, arm_rib_L]);
+    }
+    color("sandybrown") translate([0,0,12]) arm_foot_3d(s);
+    for (u=foot_bolts) { translate([s*(AX-u),0,yk_bt+ply_t+12+6]) bolt_vis(12);
+                         translate([s*(AX-u),0,yk_bl-8-2.4]) nut_vis(); }
+}
+module arms_exploded() {       // bar (in place) + both arms taken apart
+    color("burlywood") translate([0,0,yk_bl]) linear_extrude(ply_t) yk_bar_2d();
+    color("peru") for (y=[-yk_w/2, yk_w/2-ply_t]) translate([-AX, y, yk_bt]) cube([2*AX, ply_t, yk_rib_h]);
+    arm_pieces_exploded(1); arm_pieces_exploded(-1);
+}
+
+module cradle_exploded(d=18) {       // step 1: the plywood pieces (the tabs of the walls point at the slots of the web)
+    color("burlywood") ex_yz(cr_x0, ply_t) cradle_web_2d();                                              // 1: web
+    color("peru") translate([-d,0,0]) { ex_xz(cr_wall_in, ply_t) cradle_wall_2d();                       // 2: wall (+y)
+                                        ex_xz(-cr_wall_in-ply_t, ply_t) cradle_wall_2d(); }              // 3: wall (-y)
+    color("sandybrown") translate([-d,-16,0]) ex_xz(-cr_wall_in-2*ply_t, ply_t) cradle_nut_2d();         // 4: nut strip
+}
+module cradle_servo_exploded(d=40) { // step 2: the glued cradle + the servo entering from the rear through the window
+    servo_cradle_ply();
+    translate([servo_xt-d,0,0]) rotate([0,90,0]) sg90();
+    for (z=[8.5,-19]) color("dimgray") translate([servo_xt-6.8-d-9,0,z]) rotate([0,90,0]) {              // 2 x M2 screws
+        cylinder(d=2, h=6, $fn=12); translate([0,0,-1.6]) cylinder(d=3.8, h=1.6, $fn=16); }
+}
+
+// Exploded view of the plywood beam (for the assembly instructions): part = "beam_exploded"
+module beam_exploded(gap=16) {
+    color("peru")       translate([0,0,-beam_h/2-gap])             linear_extrude(ply_t)           bm_bot_2d();
+    color("burlywood")  translate([0,0,-beam_h/2+ply_t])           linear_extrude(beam_h-2*ply_t)  bm_mid_2d();
+    color("sandybrown") translate([0,0,beam_h/2-ply_t+gap])        linear_extrude(ply_t)           bm_top_2d();
+    color("silver") translate([bm_x0-pin_out-22,0,0]) rotate([0,90,0]) cylinder(d=pin_d, h=pin_len, $fn=32);
+    color("gray") for (x=bm_tray_x) translate([x,0,-beam_h/2-gap-8]) rotate(30) cylinder(d=nut_af/cos(30), h=2.4, $fn=6);
+    color("gray") for (x=bm_cw_x)   translate([x,0,beam_h/2+gap+ply_t+5]) rotate(30) cylinder(d=nut_af/cos(30), h=2.4, $fn=6);
+}
+
 // Local frame: origin on the tilt axis
 module beam() { if (ply_beam && compact) beam_ply(); else beam_print(); }
 module beam_print() {
@@ -922,6 +978,11 @@ else if (part=="left_arm")        arm_left();      // compact style only
 else if (part=="cradle")          servo_cradle();  // compact style only
 else if (part=="camera_support")  camera_support();
 else if (part=="ply_cutsheet")    ply_cutsheet();   // 2D: export DXF/SVG for the laser
+else if (part=="beam_exploded")    beam_exploded();
+else if (part=="yoke_exploded")    yoke_exploded();
+else if (part=="arms_exploded")    arms_exploded();
+else if (part=="cradle_exploded")  cradle_exploded();
+else if (part=="cradle_servo_exploded") cradle_servo_exploded();
 else if (part=="hub_insert")      hub_insert();     // the only PRINTED part of the plywood yoke
 else if (part=="base_motor_switches")  {base();        stepper28byj();
         color("black") translate([0,0,0]) cylinder(d=26,h=1);                    // sliding washer
