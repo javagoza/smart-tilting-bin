@@ -56,8 +56,8 @@
  */
 
 // ------------------------------------------------------------------ PARAMETERS
-part        = "yoke_motors";   // "assembly","tray","beam","yoke","base","counterweight","camera_support", and for yoke_style="compact": "left_arm","cradle", "ply_cutsheet" (2D, for laser/DXF/SVG), "hub_insert" (printed), "beam_exploded", "yoke_exploded", "arms_exploded", "cradle_exploded", "cradle_servo_exploded", "base_motor_switches", "yoke_motors"
-yoke_style  = "wide";       // "wide": tray between wide arms, servo on the yoke (rotating part)
+part        = "assembly";   // "assembly","tray","beam","yoke","base","counterweight","camera_support", and for yoke_style="compact": "left_arm","cradle", "ply_cutsheet" (2D, for laser/DXF/SVG), "hub_insert" (printed), "beam_exploded", "yoke_exploded", "arms_exploded", "cradle_exploded", "cradle_servo_exploded", "base_motor_switches", "yoke_motors"
+yoke_style  = "compact";       // "wide": tray between wide arms, servo on the yoke (rotating part)
                                // "compact": short yoke with a central pedestal, tray above it,
                                //            servo inside the tilting assembly (less inertia on the stepper)
 yaw         = 90;              // [0:90]    tray rotation (28BYJ-48)
@@ -1053,4 +1053,4 @@ echo(str("Homing cam: lobe ", round(2*cam_half*10)/10, " deg wide, ramp ", cam_r
 echo(str("IR sensor: tilt towards the tray ~ ", round(ir_aim*10)/10, " deg"));
 echo(str("Camera: lens at ", round(cam_lens_z), " mm (", round(cam_dist), " mm above the tray, sees a diameter of ", cam_view_d,
          " mm) | total support height ~ ", round(arm_top), " mm | type: ", cam_support));
-if (animate) echo(str("Refuse: ", bin_names[sim_bin], " -> container at ", 90*sim_bin, " deg | yaw=", round(yaw_e), " tilt=", round(tilt_e)));
+if (animate) echo(str("Refuse: ", bin_names[sim_bin], " -> container at ", 90*sim_bin, " deg | yaw=", round(yaw_e), " tilt=", round(tilt_e)));
