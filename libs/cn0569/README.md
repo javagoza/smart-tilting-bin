@@ -13,10 +13,7 @@ streams samples over a serial IIO link to a PC running `pyadi-iio`. This
 repository removes that dependency: the Raspberry Pi talks to the ADPD1080
 directly over I²C.
 
-> **Status.** The register sequence is ported from ADI's official firmware and
-> the gesture logic is covered by unit tests using a simulated I²C bus and
-> synthetic hand movements. It has **not yet been validated against real
-> hardware**. See [Known limitations](#known-limitations) before relying on it.
+> **Status.** See the library in action: [Tiltie - 04: Bringing Touch-Free Gesture Control to Tiltie with the CN0569](https://community.element14.com/challenges-projects/design-challenges/my-project-is-trash/f/forum/57465/tiltie---04-bringing-touch-free-gesture-control-to-tiltie-with-the-cn0569/239253).
 
 ---
 
@@ -846,8 +843,6 @@ the code is self-consistent, not that it matches the physical device.
 
 ## Known limitations
 
-- **No hardware validation yet.** Register values come from ADI's official
-  firmware, but this exact Python port has only been exercised against a simulated device.
 - **Burst FIFO reads** are consistent with the data sheet (`FIFO_ACCESS` advances
   through the FIFO), but have not been confirmed on hardware; `--no-burst` is the fallback.
 - **Interrupts are implemented but untested on hardware.** The register
@@ -884,6 +879,5 @@ the code is self-consistent, not that it matches the physical device.
 - EVAL-CN0569-PMDZ, ADPD1080 and ADPD2140 are products of Analog Devices, Inc.
   This project is not affiliated with or endorsed by Analog Devices.
 
-Licence for the code in this repository: **to be defined by the repository
-owner**. Keep ADI's copyright and BSD-3-Clause notices for the parts derived
+Licence for the code in this repository: MIT. Keep ADI's copyright and BSD-3-Clause notices for the parts derived
 from their sources.

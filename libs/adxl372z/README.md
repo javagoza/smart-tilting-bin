@@ -708,4 +708,4 @@ that it matches the physical device. The I²C transport is exercised only on rea
 - ADXL372 and EVAL-ADXL372Z are products of Analog Devices, Inc. This project is
   not affiliated with or endorsed by Analog Devices.
 
-Licence for the code in this repository: **to be defined by the repository owner**.
+Licence for the code in this repository: see project licenser.
