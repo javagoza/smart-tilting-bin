@@ -1,0 +1,91 @@
+# Tiltie smart bin: configuration for the Raspberry Pi CM4.
+# Every key is optional: what is missing keeps the default shown here.
+# A misspelled key is an error, so typos do not go unnoticed.
+
+[bin]
+bin_id = "tiltie-office-3f-01"
+
+# ---------------------------------------------------------------- Pico link
+[pico]
+# UART0 of the CM4 (GPIO14 TX / GPIO15 RX) is /dev/ttyAMA0 once the console is disabled.
+# For a PC, or the Pico's USB cable, use /dev/ttyACM0 (or COMx on Windows); the baud rate is ignored there.
+port = "/dev/ttyAMA0"
+baudrate = 921600
+command_timeout_s = 3.0
+reconnect_s = 2.0
+home_on_start = true        # re-home the tray every time the application starts
+
+# ---------------------------------------------------------------- LCD 20x4 (RW1063, I2C)
+[lcd]
+enabled = true
+bus = 1                     # I2C1 = GPIO2 (SDA) / GPIO3 (SCL)
+address = 0x3C
+cols = 20
+rows = 4
+# backlight_gpio = 18       # BCM number, if the backlight is switched by a GPIO (needs: pip install tiltie[gpio])
+# cs_gpio = 25              # BCM number of the controller's CS/mode pin, if it is wired to a GPIO
+
+# ---------------------------------------------------------------- gesture sensor (EVAL-CN0569-PMDZ)
+[gesture]
+enabled = true
+bus = 3                     # I2C3 software: GPIO17 SDA / GPIO27 SCL
+address = 0x64
+fs_hz = 512
+l_thresh = 1000
+d_thresh = 0.07
+# int_gpio = 24             # BCM number of the Pmod INT pin: wait for the FIFO interrupt instead of polling
+int_active_low = false
+merge_window_s = 0.35
+
+# ---------------------------------------------------------------- USB camera
+[camera]
+device = "/dev/video0"      # a stable alternative: /dev/v4l/by-id/usb-...-video-index0
+width = 1280
+height = 720
+warmup_frames = 5
+max_side = 512              # the API recommends <= 512 px JPEG
+jpeg_quality = 72
+
+# ---------------------------------------------------------------- microphone (optional)
+[audio]
+enabled = false             # turn on if the camera's microphone should be sent as impact_audio
+# device = "USB Camera"     # sounddevice name or index; omit for the default input
+sample_rate_hz = 16000
+seconds = 1.0
+
+# ---------------------------------------------------------------- classification API
+[api]
+base_url = "https://tiltie-smart-bin-waste-classification-service.ai.studio"
+model = "gemini-3.1-flash-lite"
+confidence_threshold = 0.72
+enable_grounding = false
+include_mfcc_features = true
+timeout_s = 30.0
+
+# ---------------------------------------------------------------- behaviour
+[behavior]
+use_vibration = true        # send the vibration footprint when the capture is clean
+decision_window_s = 3.0     # time to override a decision with a gesture before the bin acts
+manual_timeout_s = 20.0     # time to pick a container with gestures
+remove_wait_s = 10.0        # time to take an unsupported item off the tray
+analysis_timeout_s = 45.0
+
+# ---------------------------------------------------------------- mechanics
+# While enabled = false the bin only SHOWS its decision (LCD + LEDs) and does not move anything.
+# Fill in the steps for your four containers, then set enabled = true.
+# Available steps: "YAW 0|90", "TILT -45..45", "WAIT <ms>", "HOME".
+[actuation]
+enabled = false
+step_timeout_s = 20.0
+dry_run_s = 1.0
+
+# [actuation.steps]          # EXAMPLE ONLY: these angles are placeholders, not measured values
+# 1 = ["YAW 0",  "TILT -30", "WAIT 600", "TILT 0"]     # Paper
+# 2 = ["YAW 0",  "TILT 30",  "WAIT 600", "TILT 0"]     # Packaging
+# 3 = ["YAW 90", "TILT 30",  "WAIT 600", "TILT 0", "YAW 0"]   # Organic Waste
+# 4 = ["YAW 90", "TILT -30", "WAIT 600", "TILT 0", "YAW 0"]   # General Waste
+
+# ---------------------------------------------------------------- data
+[data]
+dir = "data/drops"          # one folder per drop: photo, raw vibration capture, API answer
+save_images = true

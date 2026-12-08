@@ -1,0 +1,887 @@
+openapi: 3.0.3
+info:
+  title: Tiltie Smart Bin Classification API
+  version: 1.1.0
+  description: "Multimodal smart office waste classification REST API combining tray photography with Mel-Frequency Cepstral Coefficients (MFCC) from impact audio and tray vibration traces. Supports 4 managed compartments (Paper, Packaging, Organic Waste, General Waste), Unsupported Waste rejection, Unclassifiable manual review, a 4x20 hardware LCD readout, and a continuous-learning sample dataset."
+  contact:
+    name: Tiltie Smart Bin API
+  license:
+    name: Apache-2.0
+servers:
+  - url: "https://tiltie-smart-bin-waste-classification-service.ai.studio"
+    description: Active Tiltie Smart Bin Server
+  - url: "http://localhost:3000"
+    description: Local Development Server
+tags:
+  - name: "Health & Discovery"
+    description: "Pre-flight readiness probe, schema discovery, and specification endpoints."
+  - name: "Classification & Signals"
+    description: Multimodal item classification and standalone MFCC feature extraction.
+  - name: Continuous Learning Dataset
+    description: Persistent storage and JSONL export for manual classifications and user corrections.
+  - name: Drop History
+    description: Audit ledger of recent classification events.
+paths:
+  /api/v1/health:
+    get:
+      tags:
+        - "Health & Discovery"
+      summary: Pre-flight server readiness check
+      description: "Lightweight uncached endpoint to verify that the backend, SQLite store, and Gemini API configuration are ready before sending image/audio payloads."
+      operationId: getHealth
+      responses:
+        200:
+          description: Server is ready to accept classification requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/v1/spec:
+    get:
+      tags:
+        - "Health & Discovery"
+      summary: Get active Gemini system instruction
+      operationId: getClassificationSpec
+      responses:
+        200:
+          description: Active classification instruction.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - endpoint
+                  - system_instruction
+                properties:
+                  endpoint:
+                    type: string
+                    example: POST /api/v1/classify
+                  system_instruction:
+                    type: string
+  /api/v1/openapi.json:
+    get:
+      tags:
+        - "Health & Discovery"
+      summary: Download OpenAPI 3.0.3 specification (JSON)
+      operationId: getOpenApiJson
+      responses:
+        200:
+          description: OpenAPI 3.0.3 JSON document.
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/openapi.yaml:
+    get:
+      tags:
+        - "Health & Discovery"
+      summary: Download OpenAPI 3.0.3 specification (YAML)
+      operationId: getOpenApiYaml
+      responses:
+        200:
+          description: OpenAPI 3.0.3 YAML document.
+          content:
+            application/yaml:
+              schema:
+                type: string
+  /api/v1/classify:
+    post:
+      tags:
+        - "Classification & Signals"
+      summary: Classify a waste item drop on the tray
+      description: "Accepts a required tray photo (recommended <= 512px JPEG at quality 0.72 for lowest latency and token usage) plus optional impact WAV audio and/or tray vibration trace. Extracts MFCC summaries server-side and returns one of 6 outcomes alongside a 4x20 hardware LCD readout."
+      operationId: classifyDrop
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClassifyRequest"
+            examples:
+              imageOnlyFast:
+                summary: Minimal low-latency image-only request
+                value:
+                  request_id: req_20261124_001
+                  bin_id: tiltie-office-3f-01
+                  image:
+                    mime_type: image/jpeg
+                    data_base64: "<BASE64_512PX_JPEG>"
+                  options:
+                    model: gemini-3.1-flash-lite
+                    include_mfcc_features: true
+                    confidence_threshold: 0.72
+                    enable_grounding: false
+              multimodalDrop:
+                summary: Full multimodal request (image + WAV + vibration)
+                value:
+                  request_id: req_20261124_002
+                  bin_id: tiltie-office-3f-01
+                  image:
+                    mime_type: image/jpeg
+                    data_base64: "<BASE64_512PX_JPEG>"
+                  impact_audio:
+                    mime_type: audio/wav
+                    sample_rate_hz: 16000
+                    data_base64: "<BASE64_RIFF_WAV>"
+                  vibration_trace:
+                    sample_rate_hz: 1000
+                    samples:
+                      - 0.002
+                      - 0.014
+                      - -0.095
+                      - 0.142
+                      - -0.068
+                      - 0.021
+                  options:
+                    model: gemini-3.1-flash-lite
+                    include_mfcc_features: true
+                    confidence_threshold: 0.72
+                    enable_grounding: false
+      responses:
+        200:
+          description: Item classified with disposition action and 4x20 LCD lines.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClassifyResponse"
+              examples:
+                compartmentActuated:
+                  summary: Compartment 02 Packaging actuated
+                  value:
+                    request_id: req_20261124_001
+                    bin_id: tiltie-office-3f-01
+                    model_used: gemini-3.1-flash-lite
+                    latency_ms: 840
+                    identified_item: Crumpled aluminum foil wrapper
+                    compartment: Packaging
+                    action: ACTUATE_COMPARTMENT
+                    requires_manual_classification: false
+                    confidence: 0.95
+                    confidence_threshold: 0.72
+                    modalities_used:
+                      - image
+                      - impact_audio_mfcc
+                      - vibration_mfcc
+                    reasoning: Metallic foil sheen and crisp high-freq tap.
+                    lcd_display:
+                      - "C02:Packaging    95%"
+                      - "Metallic foil sheen "
+                      - "and crisp high-freq "
+                      - "tap.                "
+                    conflict_detected: false
+                    grounding_samples_used: 0
+                unsupportedItem:
+                  summary: Unsupported Waste (battery) detected
+                  value:
+                    request_id: req_20261124_003
+                    bin_id: tiltie-office-3f-01
+                    model_used: gemini-3.1-flash-lite
+                    latency_ms: 790
+                    identified_item: Used AA alkaline battery
+                    compartment: Unsupported Waste
+                    action: REMOVE_ITEM
+                    requires_manual_classification: false
+                    disposal_instruction: Please remove the AA battery from the tray and place it in a designated battery recycling bin.
+                    confidence: 0.98
+                    confidence_threshold: 0.72
+                    modalities_used:
+                      - image
+                    reasoning: AA battery is special e-waste; remove item.
+                    lcd_display:
+                      - "REMOVE:Unsup     98%"
+                      - "AA battery is       "
+                      - "special e-waste;    "
+                      - "remove item.        "
+                    conflict_detected: false
+                    grounding_samples_used: 0
+                unclassifiableManual:
+                  summary: Unclassifiable item requiring manual label
+                  value:
+                    request_id: req_20261124_004
+                    bin_id: tiltie-office-3f-01
+                    model_used: gemini-3.1-flash-lite
+                    latency_ms: 810
+                    identified_item: Obscured composite scrap
+                    compartment: Unclassifiable
+                    action: MANUAL_CLASSIFICATION_REQUIRED
+                    requires_manual_classification: true
+                    suggested_compartment: General Waste
+                    confidence: 0.54
+                    confidence_threshold: 0.72
+                    modalities_used:
+                      - image
+                    reasoning: "Low conf 54%<72%; manual label needed."
+                    lcd_display:
+                      - "MANUAL:Review    54%"
+                      - "Low conf 54%<72%;   "
+                      - "manual label        "
+                      - "needed.             "
+                    conflict_detected: false
+                    grounding_samples_used: 0
+        400:
+          description: "Malformed request JSON, missing image, or invalid base64/WAV header."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        422:
+          description: Unsupported MIME type or empty sensor array.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        500:
+          description: Internal or upstream Gemini API error (with upstream_status when applicable).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/extract-mfcc:
+    post:
+      tags:
+        - "Classification & Signals"
+      summary: Extract MFCC and spectral descriptors without invoking Gemini
+      operationId: extractMfcc
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExtractMfccRequest"
+      responses:
+        200:
+          description: Computed MFCC summary for provided audio and/or vibration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MfccSummary"
+        400:
+          description: Invalid WAV or numeric samples.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/samples:
+    get:
+      tags:
+        - Continuous Learning Dataset
+      summary: List stored manual classifications and dataset statistics
+      operationId: listSamples
+      responses:
+        200:
+          description: Stored labeled samples and aggregate counts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSamplesResponse"
+    post:
+      tags:
+        - Continuous Learning Dataset
+      summary: Save a manual classification or user correction with its image
+      operationId: saveSample
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaveSampleRequest"
+      responses:
+        201:
+          description: Labeled sample persisted in SQLite.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SaveSampleResponse"
+        400:
+          description: Invalid payload or missing image.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        422:
+          description: Invalid assigned_label value.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/samples/export:
+    get:
+      tags:
+        - Continuous Learning Dataset
+      summary: Export labeled training dataset as JSONL (NDJSON)
+      operationId: exportSamplesJsonl
+      responses:
+        200:
+          description: "Newline-delimited JSON containing images, labels, and MFCC metadata."
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+  "/api/v1/samples/{id}":
+    delete:
+      tags:
+        - Continuous Learning Dataset
+      summary: Delete a stored training sample by ID
+      operationId: deleteSample
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Sample ID (e.g. smp_1795453285192_uihrq).
+      responses:
+        200:
+          description: Sample deleted and updated dataset stats returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - stats
+                properties:
+                  ok:
+                    type: boolean
+                  stats:
+                    $ref: "#/components/schemas/DatasetStats"
+        404:
+          description: Sample ID not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/history:
+    get:
+      tags:
+        - Drop History
+      summary: List recent drop classification events
+      operationId: getDropHistory
+      responses:
+        200:
+          description: Up to 50 most recent drop log entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DropLogEntry"
+  /api/v1/history/clear:
+    post:
+      tags:
+        - Drop History
+      summary: Clear drop history ledger
+      operationId: clearDropHistory
+      responses:
+        200:
+          description: Drop history cleared.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                properties:
+                  ok:
+                    type: boolean
+components:
+  schemas:
+    Compartment:
+      type: string
+      enum:
+        - Paper
+        - General Waste
+        - Packaging
+        - Organic Waste
+    AssignableLabel:
+      type: string
+      enum:
+        - Paper
+        - Packaging
+        - Organic Waste
+        - General Waste
+        - Unsupported Waste
+    ClassificationOutcome:
+      type: string
+      enum:
+        - Paper
+        - General Waste
+        - Packaging
+        - Organic Waste
+        - Unsupported Waste
+        - Unclassifiable
+    DispositionAction:
+      type: string
+      enum:
+        - ACTUATE_COMPARTMENT
+        - MANUAL_CLASSIFICATION_REQUIRED
+        - REMOVE_ITEM
+    ModalityId:
+      type: string
+      enum:
+        - image
+        - impact_audio_mfcc
+        - vibration_mfcc
+    ClassifyImageInput:
+      type: object
+      required:
+        - mime_type
+        - data_base64
+      properties:
+        mime_type:
+          type: string
+          enum:
+            - image/jpeg
+            - image/png
+        data_base64:
+          type: string
+          description: Base64-encoded image bytes (without or with data URI prefix).
+    ClassifyAudioInput:
+      type: object
+      required:
+        - mime_type
+        - sample_rate_hz
+        - data_base64
+      properties:
+        mime_type:
+          type: string
+          enum:
+            - audio/wav
+            - audio/x-wav
+            - audio/wave
+        sample_rate_hz:
+          type: number
+          example: 16000
+        data_base64:
+          type: string
+          nullable: true
+    ClassifyVibrationInput:
+      type: object
+      required:
+        - sample_rate_hz
+        - samples
+      properties:
+        sample_rate_hz:
+          type: number
+          example: 1000
+        samples:
+          type: array
+          items:
+            type: number
+    ClassifyOptions:
+      type: object
+      properties:
+        model:
+          type: string
+          default: gemini-3.1-flash-lite
+          enum:
+            - gemini-3.1-flash-lite
+            - gemini-4-hydrogen
+            - gemini-2.5-flash-lite
+            - gemini-2.5-flash
+        include_mfcc_features:
+          type: boolean
+          default: true
+        confidence_threshold:
+          type: number
+          minimum: 0.3
+          maximum: 0.98
+          default: 0.72
+        enable_grounding:
+          type: boolean
+          default: false
+          description: Opt-in flag to include up to 5 recent human-labeled samples in the prompt. Disabled by default to minimize token usage.
+    ClassifyRequest:
+      type: object
+      required:
+        - image
+      properties:
+        request_id:
+          type: string
+          example: req_20261124_001
+        bin_id:
+          type: string
+          example: tiltie-office-3f-01
+        image:
+          $ref: "#/components/schemas/ClassifyImageInput"
+        impact_audio:
+          allOf:
+            - $ref: "#/components/schemas/ClassifyAudioInput"
+          nullable: true
+        vibration_trace:
+          allOf:
+            - $ref: "#/components/schemas/ClassifyVibrationInput"
+          nullable: true
+        options:
+          $ref: "#/components/schemas/ClassifyOptions"
+    ExtractMfccRequest:
+      type: object
+      properties:
+        impact_audio:
+          allOf:
+            - $ref: "#/components/schemas/ClassifyAudioInput"
+          nullable: true
+        vibration_trace:
+          allOf:
+            - $ref: "#/components/schemas/ClassifyVibrationInput"
+          nullable: true
+    MfccDetailedStats:
+      type: object
+      required:
+        - sample_rate_hz
+        - duration_ms
+        - frame_count
+        - mfcc_mean
+        - mfcc_std
+        - delta_mean
+        - spectral_centroid_hz
+        - rms_energy
+        - peak_amplitude
+        - zero_crossing_rate
+        - decay_time_ms
+        - mel_band_energies_db
+        - envelope_points
+      properties:
+        sample_rate_hz:
+          type: number
+        duration_ms:
+          type: number
+        frame_count:
+          type: integer
+        mfcc_mean:
+          type: array
+          items:
+            type: number
+        mfcc_std:
+          type: array
+          items:
+            type: number
+        delta_mean:
+          type: array
+          items:
+            type: number
+        spectral_centroid_hz:
+          type: number
+        rms_energy:
+          type: number
+        peak_amplitude:
+          type: number
+        zero_crossing_rate:
+          type: number
+        decay_time_ms:
+          type: number
+        mel_band_energies_db:
+          type: array
+          items:
+            type: number
+        envelope_points:
+          type: array
+          items:
+            type: number
+    MfccSummary:
+      type: object
+      required:
+        - acoustic_vibration_note
+      properties:
+        audio_mfcc_coeffs:
+          type: array
+          items:
+            type: number
+        vibration_mfcc_coeffs:
+          type: array
+          items:
+            type: number
+        audio_features:
+          $ref: "#/components/schemas/MfccDetailedStats"
+        vibration_features:
+          $ref: "#/components/schemas/MfccDetailedStats"
+        acoustic_vibration_note:
+          type: string
+    ClassifyResponse:
+      type: object
+      required:
+        - request_id
+        - bin_id
+        - model_used
+        - latency_ms
+        - identified_item
+        - compartment
+        - action
+        - requires_manual_classification
+        - confidence
+        - confidence_threshold
+        - modalities_used
+        - reasoning
+        - conflict_detected
+        - grounding_samples_used
+      properties:
+        request_id:
+          type: string
+        bin_id:
+          type: string
+        model_used:
+          type: string
+        latency_ms:
+          type: integer
+        identified_item:
+          type: string
+        compartment:
+          $ref: "#/components/schemas/ClassificationOutcome"
+        action:
+          $ref: "#/components/schemas/DispositionAction"
+        requires_manual_classification:
+          type: boolean
+        suggested_compartment:
+          $ref: "#/components/schemas/AssignableLabel"
+        disposal_instruction:
+          type: string
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        confidence_threshold:
+          type: number
+        modalities_used:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModalityId"
+        mfcc_summary:
+          $ref: "#/components/schemas/MfccSummary"
+        reasoning:
+          type: string
+          maxLength: 60
+          description: "Concise reasoning <= 60 chars formatted for a 3x20 LCD."
+        lcd_display:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            type: string
+            minLength: 20
+            maxLength: 20
+          description: "4 rows x 20 chars: Row 1 status/confidence, Rows 2-4 reasoning."
+        conflict_detected:
+          type: boolean
+        grounding_samples_used:
+          type: integer
+    DropLogEntry:
+      allOf:
+        - $ref: "#/components/schemas/ClassifyResponse"
+        - type: object
+          required:
+            - timestamp
+            - source
+          properties:
+            timestamp:
+              type: string
+              format: date-time
+            source:
+              type: string
+              enum:
+                - workbench
+                - api
+            manual_label:
+              $ref: "#/components/schemas/AssignableLabel"
+            manual_labeled_at:
+              type: string
+              format: date-time
+            sample_id:
+              type: string
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - ready
+        - service
+        - timestamp
+        - uptime_s
+        - compartments
+        - special_outcomes
+        - default_confidence_threshold
+        - labeled_samples_count
+        - models_supported
+        - gemini_configured
+      properties:
+        status:
+          type: string
+          example: ok
+        ready:
+          type: boolean
+          example: true
+        service:
+          type: string
+          example: tiltie-smart-bin-classifier
+        timestamp:
+          type: string
+          format: date-time
+        uptime_s:
+          type: integer
+        compartments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Compartment"
+        special_outcomes:
+          type: array
+          items:
+            type: string
+        default_confidence_threshold:
+          type: number
+          example: 0.72
+        labeled_samples_count:
+          type: integer
+        models_supported:
+          type: array
+          items:
+            type: string
+        gemini_configured:
+          type: boolean
+    DatasetStats:
+      type: object
+      required:
+        - total_samples
+        - by_label
+        - manual_unclassified_count
+        - user_correction_count
+      properties:
+        total_samples:
+          type: integer
+        by_label:
+          type: object
+          additionalProperties:
+            type: integer
+        manual_unclassified_count:
+          type: integer
+        user_correction_count:
+          type: integer
+    LabeledSample:
+      type: object
+      required:
+        - id
+        - request_id
+        - bin_id
+        - created_at
+        - source
+        - original_outcome
+        - original_confidence
+        - assigned_label
+        - item_name
+        - user_note
+        - image_mime_type
+        - image_base64
+        - modalities_used
+      properties:
+        id:
+          type: string
+        request_id:
+          type: string
+        bin_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        source:
+          type: string
+          enum:
+            - manual_unclassified
+            - user_correction
+        original_outcome:
+          $ref: "#/components/schemas/ClassificationOutcome"
+        original_confidence:
+          type: number
+        assigned_label:
+          $ref: "#/components/schemas/AssignableLabel"
+        item_name:
+          type: string
+        user_note:
+          type: string
+        image_mime_type:
+          type: string
+          enum:
+            - image/jpeg
+            - image/png
+        image_base64:
+          type: string
+        modalities_used:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModalityId"
+        mfcc_summary:
+          $ref: "#/components/schemas/MfccSummary"
+    SaveSampleRequest:
+      type: object
+      required:
+        - request_id
+        - assigned_label
+        - image
+      properties:
+        request_id:
+          type: string
+        bin_id:
+          type: string
+          default: tiltie-office-3f-01
+        source:
+          type: string
+          enum:
+            - manual_unclassified
+            - user_correction
+          default: manual_unclassified
+        original_outcome:
+          $ref: "#/components/schemas/ClassificationOutcome"
+        original_confidence:
+          type: number
+        assigned_label:
+          $ref: "#/components/schemas/AssignableLabel"
+        item_name:
+          type: string
+        user_note:
+          type: string
+        image:
+          $ref: "#/components/schemas/ClassifyImageInput"
+        modalities_used:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModalityId"
+        mfcc_summary:
+          $ref: "#/components/schemas/MfccSummary"
+    SaveSampleResponse:
+      type: object
+      required:
+        - sample
+        - stats
+        - message
+      properties:
+        sample:
+          $ref: "#/components/schemas/LabeledSample"
+        stats:
+          $ref: "#/components/schemas/DatasetStats"
+        message:
+          type: string
+    ListSamplesResponse:
+      type: object
+      required:
+        - samples
+        - stats
+      properties:
+        samples:
+          type: array
+          items:
+            $ref: "#/components/schemas/LabeledSample"
+        stats:
+          $ref: "#/components/schemas/DatasetStats"
+    ErrorResponse:
+      type: object
+      required:
+        - error
+        - status
+      properties:
+        error:
+          type: string
+        status:
+          type: integer
+        upstream_status:
+          type: integer

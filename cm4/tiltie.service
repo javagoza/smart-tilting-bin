@@ -1,0 +1,25 @@
+# systemd unit for the Tiltie bin on the CM4.
+#   sudo cp deploy/tiltie.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now tiltie
+#   journalctl -u tiltie -f                     (live log)
+# Adjust User, the paths and the config location to your installation.
+[Unit]
+Description=Tiltie smart bin
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+# dialout = serial ports, i2c = LCD + gesture sensor, gpio = INT / backlight lines, video = camera, audio = microphone
+SupplementaryGroups=dialout i2c gpio video audio
+WorkingDirectory=/opt/tiltie
+ExecStart=/opt/tiltie/venv/bin/python -m tiltie run --config /etc/tiltie/tiltie.toml
+Restart=always
+RestartSec=5
+# the application handles SIGTERM and closes the devices cleanly
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

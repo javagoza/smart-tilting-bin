@@ -1,0 +1,2 @@
+[console_scripts]
+tiltie = tiltie.app:main
