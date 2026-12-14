@@ -39,6 +39,7 @@ class FakePico:
         self.anim_log: List[str] = []           # ANIM arguments received
         self.corrupt_next_trace = False
         self.fail_next: Optional[str] = None    # "BUSY" -> the next command answers ERR BUSY
+        self.motion_error: Optional[str] = None  # "LIMIT_UNEXPECTED" -> YAW / TILT end with "! ERR <code>"
         self.mute = False                       # True: never answer (timeout tests)
         self._rx = bytearray()
         self._lock = threading.Lock()
@@ -87,6 +88,10 @@ class FakePico:
         t.daemon = True
         t.start()
 
+    def _motion_end(self) -> None:
+        """A move finishes with ``! DONE``, or with ``! ERR <code>`` while ``motion_error`` is set."""
+        self._later("! ERR " + self.motion_error if self.motion_error else "! DONE")
+
     def _command(self, line: str) -> None:
         self.commands.append(line)
         if self.mute:
@@ -115,11 +120,11 @@ class FakePico:
             else:
                 self._emit("OK")
                 self.yaw = int(args[0])
-                self._later("! DONE")
+                self._motion_end()
         elif cmd == "TILT":
             self._emit("OK")
             self.tilt = int(args[0])
-            self._later("! DONE")
+            self._motion_end()
         elif cmd in ("STOP", "RELEASE", "DISARM", "THR", "LED"):
             self._emit("OK")
             if cmd == "DISARM":
