@@ -120,7 +120,10 @@ class GestureService:
                     self.bus.post(e.kind)
 
             engine = GestureEngine(dev.next_frame, on_event, l_thresh=self.cfg.l_thresh,
-                                   d_thresh=self.cfg.d_thresh)
+                                   d_thresh=self.cfg.d_thresh, presence_on=self.cfg.presence_on,
+                                   presence_off=self.cfg.presence_off,
+                                   presence_on_frames=self.cfg.presence_on_frames,
+                                   presence_off_frames=self.cfg.presence_off_frames)
             engine.calibrate()
             self.bus.post("gesture.ready")
             while not self._stop.is_set():

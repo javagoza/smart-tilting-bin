@@ -117,3 +117,16 @@ def test_inject_and_recalibration():
     svc.request_recalibration()
     wait_for(lambda: any(e.kind == "gesture.ready" for e in bus.drain()), timeout=3, msg="second calibration")
     svc.stop()
+
+
+def test_service_passes_the_presence_thresholds_to_the_engine():
+    """A very high presence_on means the swipe frames never count as presence."""
+    cfg = GestureConfig(merge_window_s=0.2, presence_on=10 ** 9)
+    bus = EventBus()
+    dev = FakeAdpd([[0] * 8] * 16 + swipe_frames("RIGHT"))
+    svc = GestureService(cfg, bus, device_factory=lambda: dev, retry_s=0.05)
+    svc.start()
+    got = []
+    wait_for(lambda: got.extend(bus.drain()) or any(e.kind == "gesture" for e in got), timeout=3)
+    svc.stop()
+    assert not any(e.kind == "presence" for e in got)        # with the default 600 it does appear (test above)

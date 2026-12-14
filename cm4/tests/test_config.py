@@ -43,3 +43,56 @@ def test_shipped_config_loads():
     path = os.path.join(os.path.dirname(__file__), "..", "config", "tiltie.toml")
     cfg = config.load(path)
     assert cfg.pico.port
+
+
+# ------------------------------------------------------------------------------------ detection
+def test_detection_defaults():
+    d = config.Config().detection
+    assert d.mode == "presence_impact" and d.uses_impact and d.uses_presence
+    assert d.impact_latency_ms == 320.0                  # the Pico's 2000-sample capture at 6400 Hz is ~312 ms
+
+
+@pytest.mark.parametrize("mode, impact, presence", [("impact", True, False), ("presence", False, True),
+                                                    ("presence_impact", True, True)])
+def test_detection_modes_from_toml(tmp_path, mode, impact, presence):
+    f = tmp_path / "t.toml"
+    f.write_text('[detection]\nmode = "%s"\npresence_window_ms = 250\n' % mode)
+    d = config.load(str(f)).detection
+    assert (d.mode, d.uses_impact, d.uses_presence, d.presence_window_ms) == (mode, impact, presence, 250)
+
+
+def test_unknown_detection_mode_is_reported(tmp_path):
+    f = tmp_path / "t.toml"
+    f.write_text('[detection]\nmode = "gestures"\n')
+    with pytest.raises(ValueError, match="detection.mode"):
+        config.load(str(f))
+
+
+def test_presence_modes_need_the_gesture_sensor(tmp_path):
+    f = tmp_path / "t.toml"
+    f.write_text('[gesture]\nenabled = false\n[detection]\nmode = "presence_impact"\n')
+    with pytest.raises(ValueError, match="gesture.enabled"):
+        config.load(str(f))
+    f.write_text('[gesture]\nenabled = false\n[detection]\nmode = "impact"\n')
+    assert config.load(str(f)).detection.mode == "impact"     # impact only works without the sensor
+
+
+def test_negative_times_are_rejected(tmp_path):
+    f = tmp_path / "t.toml"
+    f.write_text('[detection]\npresence_window_ms = -1\n')
+    with pytest.raises(ValueError, match="presence_window_ms"):
+        config.load(str(f))
+
+
+def test_detection_typo_is_reported(tmp_path):
+    f = tmp_path / "t.toml"
+    f.write_text('[detection]\nmod = "impact"\n')
+    with pytest.raises(ValueError, match="detection.mod"):
+        config.load(str(f))
+
+
+def test_shipped_configs_use_presence_impact():
+    import os
+    here = os.path.join(os.path.dirname(__file__), "..")
+    for rel in ("config/tiltie.toml", "tiltie.toml"):
+        assert config.load(os.path.join(here, rel)).detection.mode == "presence_impact"

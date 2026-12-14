@@ -11,6 +11,12 @@ through the bus.
                                               \\-> REMOVE_WAIT -> PREPARING ...
     any state -> ERROR (link lost, mechanical error) -> recovery
 
+What starts an analysis is configurable (``[detection] mode``):
+    impact           the Pico reports an impact while armed
+    presence         the gesture sensor sees something over the tray (no accelerometer, no trace)
+    presence_impact  an impact, but only if presence was seen over the tray shortly before it (or
+                     still is): knocks on the bin that nobody put an item through are discarded
+
 Gestures (touch-free):
     DECISION   UP / CLICK = confirm now, DOWN / LEFT / RIGHT = "that is wrong" -> choose a container
     MANUAL     LEFT / RIGHT = previous / next container, UP / CLICK = confirm, DOWN = cancel
@@ -30,11 +36,13 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from . import __version__
-from .config import Config, CONTAINER_BY_COMPARTMENT, COMPARTMENT_BY_CONTAINER
+from .config import (Config, CONTAINER_BY_COMPARTMENT, COMPARTMENT_BY_CONTAINER, DETECTION_PRESENCE,
+                     DETECTION_PRESENCE_IMPACT)
 from .drivers.pico_link import PROTOCOL_VERSION, PicoError, PicoLink, Trace
 from .events import Event, EventBus
 from .services.classifier import ACTUATE, MANUAL, REMOVE, Classification
 from .services.display import TiltieDisplay
+from .services.presence import PresenceTracker
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +76,8 @@ class DropContext:
     result: Optional[Classification] = None
     error: Optional[str] = None
     source: Optional[str] = None            # how a manual label came about
+    trigger: str = "impact"                 # what started the analysis (a detection mode)
+    presence_lead_ms: Optional[int] = None  # presence_impact: how long before the impact presence began
 
 
 class Controller:
@@ -96,6 +106,9 @@ class Controller:
         self._analysis_id = 0
         self._tick_n = 0
         self._running = False
+        self.presence = PresenceTracker()
+        self._presence_deadline: Optional[float] = None     # presence mode: when the settle time ends
+        self.rejected_impacts = 0                           # presence_impact: impacts without presence
         self._motion_done = threading.Event()
         self._motion_error: Optional[str] = None
         self.history: List[str] = []         # state names visited (diagnostics / tests)
@@ -121,6 +134,8 @@ class Controller:
         if state != self.state:
             log.info("state %s -> %s", self.state.value, state.value)
         self.state = state
+        if state != State.IDLE:
+            self._presence_deadline = None
         self.history.append(state.value)
 
     # ================================================================== dispatch
@@ -160,8 +175,13 @@ class Controller:
         elif kind == "gesture":
             self._on_gesture(str(ev.get("name")))
         elif kind == "presence":
+            self.presence.on_presence(ev.ts)
             self.display.set_backlight(True)
-        elif kind in ("gesture.error", "absence", "gesture.ready", "pico.anim_done"):
+            self._on_presence()
+        elif kind == "absence":
+            self.presence.on_absence(ev.ts)
+            log.debug("event absence")
+        elif kind in ("gesture.error", "gesture.ready", "pico.anim_done"):
             log.debug("event %s %s", kind, ev.data)
         else:
             log.debug("ignored event %s", kind)
@@ -176,6 +196,11 @@ class Controller:
                 log.warning("analysis timed out")
                 self._analysis_id += 1          # the late result will be ignored
                 self._enter_manual(None, source="manual_unclassified")
+            return
+        if self.state == State.IDLE and self._presence_deadline is not None and now >= self._presence_deadline:
+            self._presence_deadline = None
+            log.info("presence: starting the analysis")
+            self._start_analysis({}, trigger=DETECTION_PRESENCE)
             return
         if self._deadline is None:
             return
@@ -239,9 +264,17 @@ class Controller:
         self._set_state(State.PREPARING)
         self._deadline = None
         self.ctx = None
-        self.display.preparing()
         self._led("GREEN")
-        self._pico(self.link.arm)
+        if self.cfg.detection.uses_impact:
+            self.display.preparing()
+            self._pico(self.link.arm)
+        else:                                   # presence only: the accelerometer is not used
+            try:
+                self.link.disarm()              # it may still be armed from an earlier run
+            except PicoError as exc:
+                log.debug("DISARM failed: %s", exc)
+            self._set_state(State.IDLE)
+            self.display.idle()
 
     def _finish_cycle(self) -> None:
         self._deadline = None
@@ -249,16 +282,50 @@ class Controller:
 
     # ================================================================== impact -> analysis
     def _on_impact(self, ev: Event) -> None:
+        det = self.cfg.detection
+        if not det.uses_impact:
+            log.debug("impact ignored: detection.mode = %s", det.mode)
+            return
         if self.state != State.IDLE:
             log.warning("impact ignored in state %s", self.state.value)
             return
         impact = {k: v for k, v in ev.data.items() if k != "args"}
+        lead_ms: Optional[int] = None
+        if det.mode == DETECTION_PRESENCE_IMPACT:
+            # The Pico reports the impact when its capture ends, so the real impact is earlier.
+            t_impact = ev.ts - det.impact_latency_ms / 1000.0
+            seen = self.presence.find(t_impact - det.presence_window_ms / 1000.0,
+                                      t_impact + det.presence_tolerance_ms / 1000.0)
+            if seen is None:
+                self.rejected_impacts += 1
+                log.info("impact %s ignored: no presence over the tray in the %d ms before it", impact,
+                         det.presence_window_ms)
+                self._rearm_quietly()
+                return
+            lead_ms = int(round((t_impact - seen.start) * 1000.0))
         log.info("impact %s", impact)
+        self._start_analysis(impact, trigger=det.mode, presence_lead_ms=lead_ms)
+
+    def _rearm_quietly(self) -> None:
+        """After a discarded impact the Pico holds the capture until the next ARM: arm it again
+        without touching the LCD or the LEDs (they already show the idle screen)."""
+        self._set_state(State.PREPARING)
+        self._pico(self.link.arm)
+
+    def _on_presence(self) -> None:
+        """Presence mode: something appeared over the tray while the bin was waiting."""
+        if self.cfg.detection.mode != DETECTION_PRESENCE or self.state != State.IDLE:
+            return
+        if self._presence_deadline is None:
+            self._presence_deadline = self.clock() + self.cfg.detection.presence_settle_ms / 1000.0
+
+    def _start_analysis(self, impact: Dict[str, str], trigger: str, presence_lead_ms: Optional[int] = None) -> None:
         self._set_state(State.ANALYZING)
         self._analysis_id += 1
         self._deadline = self.clock() + self.cfg.behavior.analysis_timeout_s
         self._tick_n = 0
-        self.ctx = DropContext(request_id=self.classifier.new_request_id(), impact=impact)
+        self.ctx = DropContext(request_id=self.classifier.new_request_id(), impact=impact, trigger=trigger,
+                               presence_lead_ms=presence_lead_ms)
         self.display.analyzing(0)
         self._led("RED")
         threading.Thread(target=self._analysis_worker, args=(self._analysis_id, self.ctx),
@@ -269,7 +336,7 @@ class Controller:
         try:
             ctx.jpeg = self.camera.capture_jpeg()
             stage = "vibration"
-            if self.cfg.behavior.use_vibration:
+            if self.cfg.behavior.use_vibration and "id" in ctx.impact:     # no impact id in presence mode
                 try:
                     ctx.trace = self.link.get_trace(int(ctx.impact["id"]))
                 except (PicoError, KeyError, ValueError) as exc:
@@ -293,9 +360,14 @@ class Controller:
         if self.datalog is None:
             return
         try:
-            self.datalog.record(ctx.request_id, jpeg=ctx.jpeg, trace=ctx.trace, impact=ctx.impact,
+            extra: Dict[str, Any] = {"trigger": ctx.trigger}
+            if ctx.presence_lead_ms is not None:
+                extra["presence_lead_ms"] = ctx.presence_lead_ms
+            if ctx.error:
+                extra["error"] = ctx.error
+            self.datalog.record(ctx.request_id, jpeg=ctx.jpeg, trace=ctx.trace, impact=ctx.impact or None,
                                 response=ctx.result.raw if ctx.result else None, audio_wav=ctx.audio,
-                                extra={"error": ctx.error} if ctx.error else None)
+                                extra=extra)
         except Exception:                       # noqa: BLE001 - never lose a drop because of the disk
             log.exception("could not write the drop log")
 

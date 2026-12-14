@@ -25,8 +25,10 @@ FAKE_JPEG = base64.b64decode(
 class FakePico:
     """Emulates the Tiltie Pico firmware (proto 2) on a fake serial port."""
 
-    def __init__(self, delay_s: float = 0.02, arm_delay_s: Optional[float] = None, fw: str = "sim"):
+    def __init__(self, delay_s: float = 0.02, arm_delay_s: Optional[float] = None, fw: str = "sim",
+                 impact_delay_s: float = 0.0):
         self.delay_s = delay_s
+        self.impact_delay_s = impact_delay_s    # the real Pico reports "! IMPACT" ~0.31 s after the hit
         self.arm_delay_s = delay_s if arm_delay_s is None else arm_delay_s
         self.fw = fw
         self.homed = False
@@ -151,8 +153,12 @@ class FakePico:
         raw = {"X": [int(base[0])] * n, "Y": [int(base[1])] * n, "Z": raw_z}
         self._capture = {"id": self._capture_id, "raw": raw, "base": base, "dirty": dirty}
         self.armed = False
-        self._emit("! IMPACT id=%d peak=%.1f tpk=0.0 decay=%.1f energy=0.010 axis=Z fzc=%.0f miss=%d dist=%d trunc=0" % (
-            self._capture_id, peak_g, decay_ms, hz, 3 if dirty else 0, 1 if dirty else 0))
+        line = "! IMPACT id=%d peak=%.1f tpk=0.0 decay=%.1f energy=0.010 axis=Z fzc=%.0f miss=%d dist=%d trunc=0" % (
+            self._capture_id, peak_g, decay_ms, hz, 3 if dirty else 0, 1 if dirty else 0)
+        if self.impact_delay_s > 0:
+            self._later(line, self.impact_delay_s)
+        else:
+            self._emit(line)
         return self._capture_id
 
     def _trace(self, args: List[str]) -> None:

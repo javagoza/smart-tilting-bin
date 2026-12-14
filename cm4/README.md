@@ -17,6 +17,8 @@ lets you **override it with touch-free gestures**, and tells the Pico to move th
 
 1. The Pico is **armed** and the LEDs are steady **green**: the LCD says *Drop an item on the tray*.
 2. An item lands. The Pico reports `! IMPACT` (about 0.3 s later, when its 323 ms capture is complete).
+   With the default `detection.mode = "presence_impact"` the impact only counts if the gesture sensor saw
+   something over the tray around that moment (see [How a drop is detected](#how-a-drop-is-detected)).
 3. The CM4 takes a **photo**, downloads the **vibration footprint** (`TRACE`, CRC checked) and, if enabled,
    cuts the last second of **audio**. The LEDs turn **red** while it works.
 4. It calls `POST /api/v1/classify`. The footprint is sent only if the capture is clean (no lost samples, no
@@ -33,6 +35,34 @@ lets you **override it with touch-free gestures**, and tells the Pico to move th
 | `MANUAL_CLASSIFICATION_REQUIRED`, API error, camera error, timeout | Opens the **manual selection** (LEDs amber) |
 | User disagrees | Gesture DOWN / LEFT / RIGHT opens the manual selection |
 | Link lost, mechanical error | ERROR screen, LEDs flash, retries every 10 s or on CLICK |
+
+### How a drop is detected
+
+`[detection] mode` decides what starts an analysis:
+
+| `mode` | Starts when | Vibration trace | Needs |
+|---|---|---|---|
+| `impact` | the Pico reports an impact | yes | Pico accelerometer |
+| `presence` | the gesture sensor sees something appear over the tray, after `presence_settle_ms` | no (there is no impact) | gesture sensor |
+| `presence_impact` (default) | an impact **and** presence over the tray at the moment of the impact or up to `presence_window_ms` before it | yes | both |
+
+In `presence_impact` a knock on the bin that nobody put an item through is discarded: it is logged, the Pico
+is armed again without touching the LCD or the LEDs, and nothing is sent to the API. The bin is deaf for
+the short time (~0.1 s) that the Pico needs to measure its baseline again.
+
+Details worth knowing:
+
+- The Pico sends `! IMPACT` when its capture ends, ~312 ms *after* the hit. The controller subtracts
+  `impact_latency_ms` (320) from the arrival time before comparing it with the presence, so
+  `presence_window_ms` is measured from the real impact. `presence_tolerance_ms` allows for the error of that estimate.
+- Presence is a state, not a moment: a hand that is still over the tray when the item lands also counts.
+- In `presence` mode the Pico is not armed (the accelerometer is not used) and a new drop needs a fresh
+  *appearance*: if something stays over the tray, nothing new starts until it leaves and something arrives again.
+- Every drop in `drops.jsonl` records its `trigger` and, in `presence_impact`, `presence_lead_ms` (how long before
+  the impact the presence began). Use it to tune `presence_window_ms` with real data.
+- The range of the presence detection is set by `gesture.presence_on` / `presence_off`. The baseline is measured at
+  start-up, so **start the bin with the tray empty**. `presence` and `presence_impact` need `gesture.enabled = true`
+  (the configuration is rejected otherwise).
 
 ### Gestures
 
@@ -65,6 +95,7 @@ src/tiltie/
     gpio.py               optional GPIO outputs (LCD backlight / chip select)
   services/
     gesture_service.py    runs the sensor in a thread, merges both sensors, posts events
+    presence.py           remembers recent presence intervals ("was something over the tray at time T?")
     display.py            the screens (only rewrites the rows that changed)
     classifier.py         client of the classification API
     datalog.py            one folder per drop for the dataset
@@ -85,8 +116,9 @@ python -m tiltie simulate           # the whole bin, driven from the keyboard
 ```
 
 In `simulate` a fake Pico, camera and classifier run behind the real controller and the LCD is drawn in the
-terminal. Keys (then Enter): `i` item drops, `i 9` a hard drop, `d` next capture is dirty, `u n l r c` gestures
-UP / DOWN / LEFT / RIGHT / CLICK, `q` quit. The fake classifier answers Paper, Packaging, REMOVE, MANUAL and
+terminal. Keys (then Enter): `i` impact only (a knock: discarded in `presence_impact`), `i 9` a hard impact, `d` next
+capture is dirty, `h` a hand drops an item (presence, then impact, then the hand leaves), `p` / `a` presence /
+absence over the tray, `u n l r c` gestures UP / DOWN / LEFT / RIGHT / CLICK, `q` quit. The fake classifier answers Paper, Packaging, REMOVE, MANUAL and
 Organic in turn.
 
 ## Install on the CM4

@@ -47,6 +47,12 @@ class GestureConfig:
     int_active_low: bool = False
     gpio_chip: str = "/dev/gpiochip0"
     merge_window_s: float = 0.35             # both sensors seeing the same swipe become one gesture
+    # Presence detection (drives [detection]). Levels are the sum of the 4 channels of a sensor
+    # above the empty-tray baseline: raise presence_on to shorten the range, lower it to extend it.
+    presence_on: int = 600                   # level above which something is "over the tray"
+    presence_off: int = 300                  # level below which it has left (hysteresis)
+    presence_on_frames: int = 2              # consecutive frames above presence_on
+    presence_off_frames: int = 10            # consecutive frames below presence_off
 
 
 @dataclass
@@ -80,6 +86,42 @@ class ApiConfig:
 @dataclass
 class BinConfig:
     bin_id: str = "tiltie-office-3f-01"
+
+
+# What starts the analysis of a new drop.
+DETECTION_IMPACT = "impact"                  # the accelerometer (Pico) saw an impact
+DETECTION_PRESENCE = "presence"              # the gesture sensor saw something over the tray
+DETECTION_PRESENCE_IMPACT = "presence_impact"    # impact AND presence shortly before it
+DETECTION_MODES = (DETECTION_IMPACT, DETECTION_PRESENCE, DETECTION_PRESENCE_IMPACT)
+
+
+@dataclass
+class DetectionConfig:
+    """How a new drop is detected.
+
+    impact           only the accelerometer. Fast, but any knock on the bin is a false positive.
+    presence         only the gesture sensor: the analysis starts when something appears over the
+                     tray (after presence_settle_ms). No vibration trace is sent.
+    presence_impact  an impact counts only if the gesture sensor saw presence over the tray at the
+                     moment of the impact or up to presence_window_ms before it.
+    """
+    mode: str = DETECTION_PRESENCE_IMPACT
+    # presence_impact: the presence must overlap [impact - presence_window_ms, impact + presence_tolerance_ms].
+    presence_window_ms: float = 500.0
+    presence_tolerance_ms: float = 50.0      # slack for the clock error of the estimated impact time
+    # The Pico sends "! IMPACT" when its capture ends (2000 samples at 6400 Hz = 312 ms), so the
+    # real impact happened this long before the message arrived.
+    impact_latency_ms: float = 320.0
+    # presence only: wait this long after the presence appears so the item has settled on the tray.
+    presence_settle_ms: float = 600.0
+
+    @property
+    def uses_impact(self) -> bool:
+        return self.mode in (DETECTION_IMPACT, DETECTION_PRESENCE_IMPACT)
+
+    @property
+    def uses_presence(self) -> bool:
+        return self.mode in (DETECTION_PRESENCE, DETECTION_PRESENCE_IMPACT)
 
 
 @dataclass
@@ -116,9 +158,22 @@ class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     api: ApiConfig = field(default_factory=ApiConfig)
     bin: BinConfig = field(default_factory=BinConfig)
+    detection: DetectionConfig = field(default_factory=DetectionConfig)
     behavior: BehaviorConfig = field(default_factory=BehaviorConfig)
     actuation: ActuationConfig = field(default_factory=ActuationConfig)
     data: DataConfig = field(default_factory=DataConfig)
+
+    def validate(self) -> None:
+        """Rejects combinations that could never work, with a message that says how to fix them."""
+        d = self.detection
+        if d.mode not in DETECTION_MODES:
+            raise ValueError("detection.mode must be one of %s, got %r" % (", ".join(DETECTION_MODES), d.mode))
+        if d.uses_presence and not self.gesture.enabled:
+            raise ValueError("detection.mode = %r needs the gesture sensor: set gesture.enabled = true "
+                             "or use detection.mode = %r" % (d.mode, DETECTION_IMPACT))
+        for name in ("presence_window_ms", "presence_tolerance_ms", "impact_latency_ms", "presence_settle_ms"):
+            if getattr(d, name) < 0:
+                raise ValueError("detection.%s must not be negative" % name)
 
 
 # Compartment name used by the API -> physical container number (and LED corner C1..C4).
@@ -145,6 +200,7 @@ def _fill(obj: Any, values: Dict[str, Any], path: str) -> None:
 def from_dict(values: Dict[str, Any]) -> Config:
     cfg = Config()
     _fill(cfg, values, "")
+    cfg.validate()
     return cfg
 
 

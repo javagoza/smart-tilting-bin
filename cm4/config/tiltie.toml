@@ -36,6 +36,13 @@ d_thresh = 0.07
 # int_gpio = 24             # BCM number of the Pmod INT pin: wait for the FIFO interrupt instead of polling
 int_active_low = false
 merge_window_s = 0.35
+# Presence (over the tray) is the sum of the 4 channels of a sensor above the empty-tray baseline.
+# The baseline is measured at start-up, so start the bin with the tray EMPTY.
+# Higher presence_on = shorter range. Tune so that ~20 cm in front of the sensor is "present".
+presence_on = 600
+presence_off = 300          # lower than presence_on: hysteresis, avoids flicker at the edge of the range
+presence_on_frames = 2
+presence_off_frames = 10
 
 # ---------------------------------------------------------------- USB camera
 [camera]
@@ -61,6 +68,19 @@ confidence_threshold = 0.72
 enable_grounding = false
 include_mfcc_features = true
 timeout_s = 30.0
+
+# ---------------------------------------------------------------- how a drop is detected
+[detection]
+# "impact"          only the accelerometer (Pico). Any knock on the bin is a false positive.
+# "presence"        only the gesture sensor: something appears over the tray. No vibration trace is sent.
+# "presence_impact" an impact counts only if the gesture sensor saw presence over the tray at the
+#                   moment of the impact or up to presence_window_ms before it.
+# "presence" and "presence_impact" need [gesture] enabled = true.
+mode = "presence_impact"
+presence_window_ms = 500    # presence_impact: how long before the impact the presence may have been seen
+presence_tolerance_ms = 50  # presence_impact: slack, in case presence is seen just after the estimated impact
+impact_latency_ms = 320     # the Pico reports "! IMPACT" when its 2000-sample capture ends (~312 ms after the hit)
+presence_settle_ms = 600    # presence: wait this long after presence appears so the item has settled
 
 # ---------------------------------------------------------------- behaviour
 [behavior]

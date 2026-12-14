@@ -22,8 +22,10 @@ from tiltie.testing.fakes import ConsoleLcd, FakeAudio, FakeCamera, FakeClassifi
 
 
 class Rig:
-    def __init__(self, tmp_path, script=None, mutate=None, classifier_delay=0.0, audio=False, camera_fail=False):
+    def __init__(self, tmp_path, script=None, mutate=None, classifier_delay=0.0, audio=False, camera_fail=False,
+                 impact_delay_s=0.0):
         cfg = Config()
+        cfg.detection.mode = "impact"           # the tests of the original flow; see "detection modes" below
         cfg.behavior.decision_window_s = 0.3
         cfg.behavior.manual_timeout_s = 3.0
         cfg.behavior.remove_wait_s = 0.3
@@ -33,7 +35,7 @@ class Rig:
         if mutate:
             mutate(cfg)
         self.cfg = cfg
-        self.fake = FakePico(delay_s=0.01)
+        self.fake = FakePico(delay_s=0.01, impact_delay_s=impact_delay_s)
         self.bus = EventBus()
         self.lcd = ConsoleLcd()
         self.camera = FakeCamera(fail=camera_fail)
@@ -61,6 +63,12 @@ class Rig:
 
     def gesture(self, name):
         self.bus.post("gesture", name=name, sensors=[0, 1])
+
+    def presence(self):
+        self.bus.post("presence")
+
+    def absence(self):
+        self.bus.post("absence")
 
     def drop(self, peak=4.0):
         self.wait_state(State.IDLE)
@@ -332,3 +340,150 @@ def test_pico_reboot_resynchronises(make_rig):
     r.fake.emit_event("! BOOT fw=sim proto=2 acc=OK ids=AD,1D,FA")
     wait_for(lambda: r.fake.commands.count("HOME") == 2, timeout=4)
     r.wait_state(State.IDLE)
+
+
+# ------------------------------------------------------------------------------------ detection modes
+def presence_impact(c, **kw):
+    """presence_impact with the 0.3 s IMPACT delay of the real Pico (the fake reproduces it)."""
+    c.detection.mode = "presence_impact"
+    c.detection.impact_latency_ms = 300.0
+    c.detection.presence_window_ms = 400.0
+    for k, v in kw.items():
+        setattr(c.detection, k, v)
+
+
+def test_presence_impact_accepts_an_impact_preceded_by_presence(make_rig):
+    r = make_rig(script=[make_result("Paper")], mutate=presence_impact, impact_delay_s=0.3)
+    r.wait_state(State.IDLE)
+    r.presence()
+    time.sleep(0.1)                                       # the hand lets go 0.1 s after it arrives
+    r.fake.trigger_impact()                               # ... and the IMPACT message arrives 0.3 s later
+    r.wait_state(State.DECISION)                          # the drop log is written before this state
+    assert r.ctrl.rejected_impacts == 0
+    lines = [json.loads(l) for l in open(os.path.join(r.cfg.data.dir, "drops.jsonl"))]
+    assert lines[0]["trigger"] == "presence_impact"
+    assert 50 <= lines[0]["presence_lead_ms"] <= 250      # presence began ~0.1 s before the real impact
+
+
+def test_presence_impact_discards_an_impact_without_presence(make_rig):
+    r = make_rig(script=[make_result("Paper")], mutate=presence_impact, impact_delay_s=0.3)
+    r.wait_state(State.IDLE)
+    r.fake.trigger_impact()                               # a knock on the bin: nobody was over the tray
+    wait_for(lambda: r.ctrl.rejected_impacts == 1, msg="impact rejected")
+    wait_for(lambda: r.fake.commands.count("ARM") == 2, msg="re-armed")
+    r.wait_state(State.IDLE)
+    assert not r.classifier.calls and "ANALYZING" not in r.ctrl.history
+    assert r.fake.commands.count("ANIM RED") == 0         # no "analysing" feedback for a false alarm
+    r.presence()                                          # and the bin still works afterwards
+    time.sleep(0.1)
+    r.fake.trigger_impact()
+    wait_for(lambda: r.classifier.calls, msg="classification after a rejected impact")
+
+
+def test_presence_impact_discards_presence_that_started_after_the_impact(make_rig):
+    r = make_rig(script=[make_result("Paper")], mutate=presence_impact, impact_delay_s=0.3)
+    r.wait_state(State.IDLE)
+    r.fake.trigger_impact()                               # impact now ...
+    time.sleep(0.2)
+    r.presence()                                          # ... hand arrives 0.2 s later: not the cause
+    wait_for(lambda: r.ctrl.rejected_impacts == 1, msg="impact rejected")
+    assert not r.classifier.calls
+
+
+def test_presence_impact_discards_presence_that_ended_long_before(make_rig):
+    r = make_rig(script=[make_result("Paper")], mutate=presence_impact, impact_delay_s=0.3)
+    r.wait_state(State.IDLE)
+    r.presence()
+    time.sleep(0.05)
+    r.absence()
+    time.sleep(0.8)                                       # far more than presence_window_ms (400)
+    r.fake.trigger_impact()
+    wait_for(lambda: r.ctrl.rejected_impacts == 1, msg="impact rejected")
+    assert not r.classifier.calls
+
+
+def test_presence_impact_accepts_presence_that_is_still_active(make_rig):
+    r = make_rig(script=[make_result("Paper")], mutate=presence_impact, impact_delay_s=0.3)
+    r.wait_state(State.IDLE)
+    r.presence()
+    time.sleep(1.0)                                       # the hand rests there longer than the window
+    r.fake.trigger_impact()
+    wait_for(lambda: r.classifier.calls, msg="classification")
+    assert r.ctrl.rejected_impacts == 0
+
+
+def test_impact_only_mode_ignores_presence(make_rig):
+    r = make_rig(script=[make_result("Paper")])           # Rig default: impact
+    r.wait_state(State.IDLE)
+    r.presence()
+    time.sleep(0.2)
+    assert r.ctrl.state == State.IDLE and not r.classifier.calls      # presence alone starts nothing
+    r.absence()
+    r.fake.trigger_impact()                               # an impact with no presence is accepted
+    wait_for(lambda: r.classifier.calls, msg="classification")
+    assert r.classifier.calls[0]["trace"] is not None
+
+
+def test_presence_mode_analyses_without_the_accelerometer(make_rig):
+    def mode(c):
+        c.detection.mode = "presence"
+        c.detection.presence_settle_ms = 150.0
+    r = make_rig(script=[make_result("Paper")], mutate=mode)
+    r.wait_state(State.IDLE)
+    assert "ARM" not in r.fake.commands and "DISARM" in r.fake.commands
+    r.presence()
+    wait_for(lambda: r.classifier.calls, msg="classification")
+    call = r.classifier.calls[0]
+    assert call["jpeg"] and call["trace"] is None         # photo only: there is no impact to fetch
+    assert not any(c.startswith("TRACE") for c in r.fake.commands)
+    r.wait_state(State.DECISION)
+    r.gesture("CLICK")
+    r.wait_state(State.IDLE)                              # back to idle without ever arming
+    assert "ARM" not in r.fake.commands
+    lines = [json.loads(l) for l in open(os.path.join(r.cfg.data.dir, "drops.jsonl"))]
+    assert lines[0]["trigger"] == "presence" and "presence_lead_ms" not in lines[0]
+    assert "impact.json" not in os.listdir(r.folder())
+
+
+def test_presence_mode_waits_for_the_settle_time(make_rig):
+    def mode(c):
+        c.detection.mode = "presence"
+        c.detection.presence_settle_ms = 600.0
+    r = make_rig(script=[make_result("Paper")], mutate=mode)
+    r.wait_state(State.IDLE)
+    r.presence()
+    time.sleep(0.3)
+    assert not r.classifier.calls and r.ctrl.state == State.IDLE      # the item is still settling
+    wait_for(lambda: r.classifier.calls, msg="classification after the settle time")
+
+
+def test_presence_mode_does_not_restart_while_the_bin_is_busy(make_rig):
+    def mode(c):
+        c.detection.mode = "presence"
+        c.detection.presence_settle_ms = 50.0
+        c.behavior.decision_window_s = 30.0
+    r = make_rig(script=[make_result("Paper"), make_result("Packaging")], mutate=mode)
+    r.wait_state(State.IDLE)
+    r.presence()
+    r.wait_state(State.DECISION)
+    r.absence()
+    r.presence()                                          # the user's hand over the sensor to confirm
+    time.sleep(0.3)
+    assert len(r.classifier.calls) == 1 and r.ctrl.state == State.DECISION
+
+
+def test_pending_presence_is_cancelled_if_the_bin_leaves_idle(make_rig):
+    """The settle timer must not stay armed: once the bin recovers to IDLE it would start a ghost analysis."""
+    def mode(c):
+        c.detection.mode = "presence"
+        c.detection.presence_settle_ms = 400.0
+    r = make_rig(script=[make_result("Paper")], mutate=mode)
+    r.wait_state(State.IDLE)
+    r.presence()
+    r.bus.post("pico.disconnected")                       # the bin goes to ERROR before the settle ends
+    r.wait_state(State.ERROR)
+    time.sleep(0.6)                                       # the settle time has long passed
+    r.gesture("CLICK")                                    # recover
+    r.wait_state(State.IDLE, timeout=6)
+    time.sleep(0.5)
+    assert r.ctrl.state == State.IDLE and not r.classifier.calls     # nothing was left pending

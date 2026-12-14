@@ -92,7 +92,7 @@ def build(cfg: Config, simulate: bool = False) -> App:
 
     if simulate:
         from .testing.fakes import ConsoleLcd, FakeCamera, FakeClassifier, FakePico, make_result
-        fake = FakePico(delay_s=0.4, arm_delay_s=1.0)
+        fake = FakePico(delay_s=0.4, arm_delay_s=1.0, impact_delay_s=0.3)
         lcd: Any = ConsoleLcd(cfg.lcd.cols, cfg.lcd.rows, echo=True)
         camera: Any = FakeCamera()
         classifier: Any = FakeClassifier([
@@ -151,8 +151,19 @@ def _build_lcd(cfg: Config, closers: List[Callable[[], None]]):
 
 
 # ======================================================================== simulation keyboard
-HELP = """keys (then Enter):  i = item drops   i 9 = hard drop (9 g)   d = dirty capture on next drop
+HELP = """keys (then Enter):  i = impact only   i 9 = hard impact (9 g)   d = dirty capture on next impact
+                    h = hand drops an item (presence, then impact, then the hand leaves)
+                    p / a = presence / absence over the tray (a hand arrives / leaves)
                     u / n / l / r / c = gesture UP / DOWN / LEFT / RIGHT / CLICK    q = quit"""
+
+
+def _hand_drop(bus: EventBus, fake) -> None:
+    """A hand arrives over the tray, lets go of the item 0.2 s later, then withdraws."""
+    bus.post("presence")
+    time.sleep(0.2)
+    fake.trigger_impact(peak_g=4.0)
+    time.sleep(0.6)
+    bus.post("absence")
 
 
 def _keyboard(bus: EventBus, fake) -> None:
@@ -168,6 +179,12 @@ def _keyboard(bus: EventBus, fake) -> None:
             return
         if k == "i":
             fake.trigger_impact(peak_g=float(parts[1]) if len(parts) > 1 else 4.0)
+        elif k == "p":
+            bus.post("presence")
+        elif k == "a":
+            bus.post("absence")
+        elif k == "h":
+            threading.Thread(target=_hand_drop, args=(bus, fake), name="hand-drop", daemon=True).start()
         elif k == "d":
             fake.dirty_next = True
             print("next capture will be reported as dirty (miss=3 dist=1)")
