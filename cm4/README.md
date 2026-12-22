@@ -80,11 +80,59 @@ Manual choices are what builds the training dataset: `source` is `user_correctio
 bin and `manual_unclassified` when the service asked for help. If the API is unreachable the label is kept in the
 local `drops.jsonl` (`"saved": false`).
 
+### The mirror LED panel
+
+A second panel, identical to the Pico's (the same 6 LEDs in the same positions, through a ULN2003), can be
+driven by the CM4. It repeats **everything sent to the Pico's panel**, so both always show the same state.
+It is off by default (`[leds] enabled = false`).
+
+| LED | Position | Pico | CM4 (BCM) | Header pin |
+|---|---|---|---|---|
+| 0 | left, red (container 1) | GP9 | 13 | 33 |
+| 1 | left, amber | GP10 | 19 | 35 |
+| 2 | left, green (container 4) | GP11 | 16 | 36 |
+| 3 | right, red (container 2) | GP12 | 26 | 37 |
+| 4 | right, amber | GP13 | 20 | 38 |
+| 5 | right, green (container 3) | GP14 | 21 | 40 |
+
+GND is on header pins 34 and 39. The pins are free on the Waveshare CM4-NANO-A (every header GPIO goes only to
+the connector there) and do not clash with I2C1, UART0, the I2C3 bus, or the optional `backlight_gpio`, `cs_gpio`
+and `int_gpio`; `[leds] pins` is checked at start-up and a conflict is reported with its reason. All six are
+GPIO 9 or higher, which are pulled down at boot, so the LEDs stay off until the program drives them. Wire it with
+the board switched off.
+
+```
+[leds]
+enabled = true       # needs  pip install tiltie[gpio]  and the user in the "gpio" group
+```
+
+How it works:
+
+- `PicoLink.command()` hands every command line to a **command observer** before sending it. The mirror
+  accepts `ANIM <NAME> [ms]`, `ANIM STOP` and `LED <n> <0|1>` under the firmware's own parsing rules (what the
+  Pico would answer `ERR` to is not applied here either), so nothing that reaches the Pico's panel can be missed,
+  whoever sends it.
+- It acts **when the command is sent, not when the Pico answers**: with the Pico unplugged or silent, an error is
+  still flashed on the CM4's panel. (The Pico's panel keeps its last state then.)
+- `drivers/led_engine.py` is a line-by-line port of the firmware's `TiltieLeds.cpp`. `tests/data/led_vectors.json`
+  holds the LED masks that the real C++ produces for 20 scenarios; the tests demand identical output, and
+  `python tools/gen_led_vectors.py --check` (needs `g++`) tells if the firmware code has changed since.
+- Animations run on a thread of their own and start at the time the command was sent, so `FLASH` blinks in
+  phase with the Pico's (a few milliseconds apart at most). `PLAY` is random on each panel, so it differs.
+- With the mirror enabled, `ANIM STOP` is sent when the controller connects to the Pico and when the program
+  exits, so both panels start and end dark. Without the mirror, the traffic to the Pico is exactly as before.
+- If the GPIO cannot be opened (no libgpiod, no permission) the error is logged and the bin works without the
+  mirror. `selftest` and `leds-demo` fail loudly instead.
+
+`python -m tiltie leds-demo --config ...` lights each LED in turn (to check the wiring order) and then runs the 11
+animations on both panels at once. `python -m tiltie simulate` with `[leds] enabled = true` prints the panel as
+`cm4 leds  L[R..]  R[...]`.
+
 ## Repository layout
 
 ```
 src/tiltie/
-  app.py                  wiring and CLI (run | simulate | selftest | lcd-demo)
+  app.py                  wiring and CLI (run | simulate | selftest | lcd-demo | leds-demo)
   controller.py           the state machine
   config.py, events.py    configuration (TOML) and the event bus
   drivers/
@@ -92,7 +140,10 @@ src/tiltie/
     lcdrw1063.py          improved version of your LCD library (see below)
     cn0569/               your gesture sensor driver, vendored unchanged
     camera.py             USB camera (OpenCV) and optional microphone ring buffer
-    gpio.py               optional GPIO outputs (LCD backlight / chip select)
+    gpio.py               optional GPIO outputs (LCD backlight / chip select, the mirror LEDs)
+    led_engine.py         the LED animations: a port of the Pico's TiltieLeds.cpp
+    led_command.py        parser of ANIM / LED with the firmware's rules
+    led_mirror.py         the CM4's mirror LED panel: queue, thread, GPIO / console outputs
   services/
     gesture_service.py    runs the sensor in a thread, merges both sensors, posts events
     presence.py           remembers recent presence intervals ("was something over the tray at time T?")
@@ -102,8 +153,9 @@ src/tiltie/
   testing/fakes.py        simulated Pico / LCD / camera / classifier (tests and --simulate)
 config/tiltie.toml        every setting, commented
 deploy/tiltie.service     systemd unit
-docs/                     Pico protocol, OpenAPI file, LCD data sheets
-tests/                    67 tests, no hardware needed
+docs/                     architecture, Pico protocol, OpenAPI file, LCD data sheets
+tools/gen_led_vectors.py  regenerates tests/data/led_vectors.json from the firmware's C++
+tests/                    216 tests, no hardware needed
 ```
 
 ## Try it on a PC (no hardware)
@@ -174,10 +226,11 @@ i2cdetect -y 1                                  # LCD: expect 3c
 i2cdetect -y 3                                  # CN0569: expect 64
 ./venv/bin/python -m tiltie selftest --config /etc/tiltie/tiltie.toml
 ./venv/bin/python -m tiltie lcd-demo --config /etc/tiltie/tiltie.toml
+./venv/bin/python -m tiltie leds-demo --config /etc/tiltie/tiltie.toml   # only with [leds] enabled
 ```
 
-`selftest` checks the Pico (protocol 2), the LCD, the gesture sensor, the camera and the API health, and
-prints PASS / FAIL for each.
+`selftest` checks the Pico (protocol 2), the LCD, the gesture sensor, the camera and the API health (and the
+mirror LED panel when it is enabled), and prints PASS / FAIL for each.
 
 **5. Run it as a service**
 
@@ -222,12 +275,16 @@ matters for a service that runs for months:
 
 ## Verification status
 
-- **67 tests pass on a PC** with simulated hardware: configuration, the LCD driver (instruction sequence, row
+- **216 tests pass on a PC** with simulated hardware: configuration, the LCD driver (instruction sequence, row
   addresses, padding, retries, custom characters), the Pico link (replies, events, CRC-checked traces, corruption
   retry, timeouts, threads, reconnection), the gesture service (both-sensor merge, error retry, recalibration),
   the API client against the OpenAPI schema, the screens, and the whole state machine end to end (happy path,
   gestures, manual selection, API/camera failure, dirty captures, mechanical error and recovery, cable pulled,
-  Pico reboot). `python -m tiltie simulate` also runs as a real process.
+  Pico reboot), the detection modes, and the mirror LED panel (its animations against masks generated from the
+  Pico's real C++, the command parser, the libgpiod v1 and v2 paths with a fake `gpiod`, and the replication of
+  a whole session). `python -m tiltie simulate` also runs as a real process.
+- **The mirror LED panel has not been run on hardware yet**: `drivers/gpio.py` has only been exercised with a fake
+  `gpiod`. Run `leds-demo` once wired.
 - **Verified on the CM4.** The Pico firmware reports protocol 2 over `/dev/ttyAMA0` at 921600 baud, the LCD
   responds on I2C1 at address `0x3c`, the CN0569 responds on I2C3 at address `0x64`, and the USB camera
   provides a JPEG. A complete `selftest` pass includes Pico, LCD, gesture sensor, camera and API health.
@@ -240,3 +297,5 @@ matters for a service that runs for months:
 2. **Gesture roles** are a proposal (tables above); they are constants at the top of `controller.py`.
 3. **LCD backlight / CS**: set `backlight_gpio` / `cs_gpio` only if they are wired to the CM4.
 4. **INT line of the gesture sensor**: set `int_gpio` to wait for the FIFO interrupt instead of polling.
+5. **Mirror LED panel**: wire it as in the table, set `[leds] enabled = true` and run `leds-demo` to confirm that
+   LEDs 0..5 are in the same physical order as the Pico's panel.

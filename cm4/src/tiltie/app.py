@@ -4,6 +4,7 @@
     python -m tiltie simulate                                  everything simulated, keyboard driven
     python -m tiltie selftest --config config/tiltie.toml      check each device, one by one
     python -m tiltie lcd-demo --config config/tiltie.toml      draw some screens on the LCD
+    python -m tiltie leds-demo --config config/tiltie.toml     same animations on the Pico's panel and the CM4's
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from typing import Any, Callable, List, Optional
 from . import __version__
 from .config import Config, load
 from .controller import Controller
-from .drivers.pico_link import PicoLink
+from .drivers.pico_link import PicoError, PicoLink
 from .events import EventBus
 from .services.display import TiltieDisplay
 
@@ -41,6 +42,7 @@ class App:
     datalog: Any = None
     extra_threads: List[threading.Thread] = field(default_factory=list)
     closers: List[Callable[[], None]] = field(default_factory=list)
+    leds: Any = None                                    # the CM4's mirror LED panel, when enabled
 
     def run(self) -> None:
         """Starts the services and blocks in the controller loop until it is stopped."""
@@ -59,7 +61,16 @@ class App:
         finally:
             self.close()
 
+    def _lights_off(self) -> None:
+        """Both panels end dark: the Pico keeps its last animation until told otherwise."""
+        try:
+            self.link.command("ANIM STOP", timeout=0.5)     # the mirror repeats it even if the Pico is silent
+        except Exception:                               # noqa: BLE001
+            log.debug("ANIM STOP at exit failed", exc_info=True)
+
     def close(self) -> None:
+        if self.leds is not None:
+            self._lights_off()
         for fn in (self.link.stop, getattr(self.gestures, "stop", None), getattr(self.audio, "stop", None),
                    getattr(self.camera, "close", None), getattr(self.lcd, "close", None), *self.closers):
             if fn is None:
@@ -123,12 +134,41 @@ def build(cfg: Config, simulate: bool = False) -> App:
             from .services.gesture_service import GestureService
             gestures = GestureService(cfg.gesture, bus)
 
+    leds = _build_leds(cfg, link, closers, simulate=simulate)
+
     from .services.datalog import DropLog
     datalog = DropLog(cfg.data.dir, cfg.data.save_images)
     display = TiltieDisplay(lcd, cfg.lcd.cols, cfg.lcd.rows)
     controller = Controller(cfg, bus, link, display, classifier, camera, audio=audio, datalog=datalog,
                             gestures=gestures)
-    return App(cfg, bus, link, controller, display, lcd, camera, classifier, audio, gestures, datalog, extra, closers)
+    return App(cfg, bus, link, controller, display, lcd, camera, classifier, audio, gestures, datalog, extra, closers,
+               leds)
+
+
+def _build_leds(cfg: Config, link: PicoLink, closers: List[Callable[[], None]], simulate: bool = False,
+                strict: bool = False):
+    """The CM4's mirror LED panel: it receives every ANIM / LED command sent to the Pico.
+
+    Returns None when ``[leds] enabled`` is false. A panel that cannot be opened (no libgpiod, no
+    permission) is logged and skipped so that the bin still works; ``strict`` re-raises instead.
+    """
+    if not cfg.leds.enabled:
+        return None
+    from .drivers.led_mirror import ConsoleLeds, GpioLeds, LedMirror
+    try:
+        out: Any = ConsoleLeds(echo=True) if simulate else GpioLeds(cfg.leds.pins, cfg.leds.gpio_chip,
+                                                                    cfg.leds.active_high)
+    except Exception as exc:                            # noqa: BLE001
+        if strict:
+            raise
+        log.error("mirror LED panel disabled: cannot open GPIO %s (%s)", cfg.leds.pins, exc)
+        return None
+    mirror = LedMirror(out, count=len(cfg.leds.pins), chase_ms=cfg.leds.chase_ms, flash_ms=cfg.leds.flash_ms,
+                       play_ms=cfg.leds.play_ms, on_close=out.close)
+    link.add_command_observer(mirror.submit)
+    mirror.start()
+    closers.append(mirror.close)
+    return mirror
 
 
 def _build_lcd(cfg: Config, closers: List[Callable[[], None]]):
@@ -246,6 +286,17 @@ def selftest(cfg: Config) -> int:
         finally:
             cam.close()
 
+    def leds() -> str:
+        from .drivers.led_mirror import GpioLeds
+        panel = GpioLeds(cfg.leds.pins, cfg.leds.gpio_chip, cfg.leds.active_high)
+        try:
+            panel(0x3F)
+            time.sleep(0.4)
+            panel(0)
+        finally:
+            panel.close()
+        return "%d LEDs flashed on GPIO %s" % (len(cfg.leds.pins), cfg.leds.pins)
+
     def api() -> str:
         from .services.classifier import ClassifierClient
         h = ClassifierClient(cfg.api, cfg.bin.bin_id).health()
@@ -254,6 +305,7 @@ def selftest(cfg: Config) -> int:
     check("pico", pico)
     check("lcd", lcd) if cfg.lcd.enabled else print("SKIP  lcd        disabled")
     check("gesture", gesture) if cfg.gesture.enabled else print("SKIP  gesture    disabled")
+    check("leds", leds) if cfg.leds.enabled else print("SKIP  leds       disabled")
     check("camera", camera)
     check("api", api)
     print("\n%s" % ("all checks passed" if not failures else "%d check(s) failed" % failures))
@@ -288,10 +340,52 @@ def lcd_demo(cfg: Config) -> int:
     return 0
 
 
+def leds_demo(cfg: Config) -> int:
+    """Shows the same things on both panels at once, to compare them and to check the wiring order."""
+    if not cfg.leds.enabled:
+        print("The mirror panel is disabled: set [leds] enabled = true in the configuration.")
+        return 1
+    closers: List[Callable[[], None]] = []
+    link = PicoLink(cfg.pico.port, cfg.pico.baudrate, command_timeout=1.0)
+    link.start()
+    connected = link.wait_connected(3.0)
+    print("Pico: %s. The mirror panel acts either way." % ("connected" if connected else "NOT connected"))
+    try:
+        _build_leds(cfg, link, closers, strict=True)
+
+        def send(line: str) -> str:
+            try:
+                link.command(line)
+                return "ok"
+            except PicoError as exc:
+                return "Pico: %s" % exc.code
+            except Exception as exc:                    # noqa: BLE001
+                return "Pico: %s" % exc
+
+        names = ["left red", "left amber", "left green", "right red", "right amber", "right green"]
+        print("\nWiring order: one LED at a time, it must be the one named (top to bottom, left then right).")
+        send("ANIM STOP")
+        for i, name in enumerate(names):
+            print("  LED %d  %-12s %s" % (i, name, send("LED %d 1" % i)))
+            time.sleep(0.8)
+            send("LED %d 0" % i)
+        print("\nAnimations, 2.5 s each, on both panels:")
+        for name in ("GREEN", "AMBER", "RED", "C1", "C2", "C3", "C4", "CW", "CCW", "FLASH", "PLAY"):
+            print("  %-6s %s" % (name, send("ANIM " + name)))
+            time.sleep(2.5)
+        send("ANIM STOP")
+        time.sleep(0.3)
+    finally:
+        for fn in closers:
+            fn()
+        link.stop()
+    return 0
+
+
 # ======================================================================== CLI
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="tiltie", description="Tiltie smart bin: Raspberry Pi CM4 application")
-    ap.add_argument("command", choices=["run", "simulate", "selftest", "lcd-demo"])
+    ap.add_argument("command", choices=["run", "simulate", "selftest", "lcd-demo", "leds-demo"])
     ap.add_argument("--config", help="TOML configuration file (defaults are used when omitted)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
@@ -304,6 +398,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return selftest(cfg)
     if args.command == "lcd-demo":
         return lcd_demo(cfg)
+    if args.command == "leds-demo":
+        return leds_demo(cfg)
     if args.command == "simulate":
         cfg.data.dir = cfg.data.dir if args.config else "/tmp/tiltie-sim-drops"
     build(cfg, simulate=args.command == "simulate").run()

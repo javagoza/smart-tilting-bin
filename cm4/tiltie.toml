@@ -82,6 +82,23 @@ presence_tolerance_ms = 50  # presence_impact: slack, in case presence is seen j
 impact_latency_ms = 320     # the Pico reports "! IMPACT" when its 2000-sample capture ends (~312 ms after the hit)
 presence_settle_ms = 600    # presence: wait this long after presence appears so the item has settled
 
+# ---------------------------------------------------------------- mirror LED panel (CM4)
+# A second panel, wired like the Pico's (6 LEDs through a ULN2003), driven by the CM4. It repeats
+# everything the Pico's panel shows: every "ANIM ..." / "LED ..." command sent to the Pico.
+# Needs: pip install tiltie[gpio]  and the user in the "gpio" group.
+[leds]
+enabled = false
+# BCM numbers, one per LED, in the order of the Pico's LED_PINS (GP9..GP14):
+#   LED 0..2 = left column (red, amber, green), LED 3..5 = right column (red, amber, green)
+# Defaults for the Waveshare CM4-NANO-A: GPIO13, 19, 16, 26, 20, 21 = header pins 33, 35, 36, 37, 38, 40
+# (GND on pins 34 and 39). They are all free: not I2C1, UART0, the I2C3 bus, nor the INT / backlight / CS options.
+pins = [13, 19, 16, 26, 20, 21]
+active_high = true          # a HIGH level lights the LED (ULN2003 driver, as on the Pico)
+gpio_chip = "/dev/gpiochip0"
+chase_ms = 120              # same frame intervals as the Pico's LedPanel, so both panels animate alike
+flash_ms = 250
+play_ms = 100
+
 # ---------------------------------------------------------------- behaviour
 [behavior]
 use_vibration = true        # send the vibration footprint when the capture is clean

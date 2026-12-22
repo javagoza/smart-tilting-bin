@@ -17,13 +17,14 @@ from tiltie.controller import Controller, State
 from tiltie.drivers.pico_link import PicoLink
 from tiltie.events import EventBus
 from tiltie.services.datalog import DropLog
+from tiltie.drivers.led_mirror import ConsoleLeds, LedMirror
 from tiltie.services.display import TiltieDisplay
 from tiltie.testing.fakes import ConsoleLcd, FakeAudio, FakeCamera, FakeClassifier, FakePico, make_result
 
 
 class Rig:
     def __init__(self, tmp_path, script=None, mutate=None, classifier_delay=0.0, audio=False, camera_fail=False,
-                 impact_delay_s=0.0):
+                 impact_delay_s=0.0, leds=False):
         cfg = Config()
         cfg.detection.mode = "impact"           # the tests of the original flow; see "detection modes" below
         cfg.behavior.decision_window_s = 0.3
@@ -34,6 +35,7 @@ class Rig:
         cfg.data.dir = str(tmp_path / "drops")
         if mutate:
             mutate(cfg)
+        cfg.leds.enabled = leds                 # the CM4's mirror LED panel (off unless the test asks for it)
         self.cfg = cfg
         self.fake = FakePico(delay_s=0.01, impact_delay_s=impact_delay_s)
         self.bus = EventBus()
@@ -44,6 +46,11 @@ class Rig:
         self.link = PicoLink("fake", on_event=_bridge(self.bus),
                              on_connection=lambda up: self.bus.post("pico.connected" if up else "pico.disconnected"),
                              serial_factory=lambda: self.fake, command_timeout=1.0, reconnect_s=0.05)
+        self.leds_out = self.mirror = None
+        if leds:
+            self.leds_out = ConsoleLeds()
+            self.mirror = LedMirror(self.leds_out).start()
+            self.link.add_command_observer(self.mirror.submit)
         self.ctrl = Controller(cfg, self.bus, self.link, TiltieDisplay(self.lcd), self.classifier, self.camera,
                                audio=FakeAudio() if audio else None, datalog=self.datalog)
         self.thread = threading.Thread(target=self.ctrl.run, daemon=True)
@@ -57,6 +64,8 @@ class Rig:
         self.ctrl.stop()
         self.thread.join(timeout=3)
         self.link.stop()
+        if self.mirror:
+            self.mirror.close()
 
     def wait_state(self, state, timeout=5.0):
         wait_for(lambda: self.ctrl.state == state, timeout, msg="state %s (now %s)" % (state.value, self.ctrl.state.value))
@@ -487,3 +496,72 @@ def test_pending_presence_is_cancelled_if_the_bin_leaves_idle(make_rig):
     r.wait_state(State.IDLE, timeout=6)
     time.sleep(0.5)
     assert r.ctrl.state == State.IDLE and not r.classifier.calls     # nothing was left pending
+
+
+# ------------------------------------------------------------------------------------ mirror LED panel (CM4)
+# Masks of the Pico's panel (bit i = LED i; 0-2 left column red/amber/green, 3-5 right column).
+GREEN, RED, AMBER, ALL = 0b100100, 0b001001, 0b010010, 0b111111
+CORNER = {1: 0b000001, 2: 0b001000, 3: 0b100000, 4: 0b000100}
+
+
+def test_mirror_panel_shows_what_the_pico_shows_in_every_state(make_rig):
+    r = make_rig(script=[make_result("Packaging")], leds=True, classifier_delay=0.4,
+                 mutate=lambda c: setattr(c.behavior, "decision_window_s", 0.6))
+    wait_for(lambda: "ANIM AMBER" in r.mirror.recent, msg="homing colour")             # HOMING: amber
+    r.wait_state(State.IDLE)
+    wait_for(lambda: r.mirror.mask == GREEN, msg="idle: green")
+    r.fake.trigger_impact()
+    r.wait_state(State.ANALYZING)
+    wait_for(lambda: r.mirror.mask == RED, msg="analyzing: red")
+    r.wait_state(State.DECISION)
+    wait_for(lambda: r.mirror.mask == CORNER[2], msg="decision: corner of container 2")
+    r.wait_state(State.ACTUATING)
+    wait_for(lambda: r.mirror.mask == CORNER[2], msg="actuating: corner of container 2")
+    wait_for(lambda: r.ctrl.state == State.IDLE and r.fake.commands.count("ARM") == 2, timeout=4)
+    wait_for(lambda: r.mirror.mask == GREEN, msg="idle again: green")
+
+
+def test_mirror_panel_receives_exactly_what_the_pico_receives(make_rig):
+    """The replication invariant, over a session with a confirmation, a removal and a manual choice."""
+    r = make_rig(script=[make_result("Packaging"),
+                         make_result("Unsupported Waste", action="REMOVE_ITEM", item="metal screws"),
+                         make_result("Unclassifiable", action="MANUAL_CLASSIFICATION_REQUIRED",
+                                     requires_manual=True, suggested="Paper")],
+                 leds=True)
+    r.drop()
+    wait_for(lambda: r.fake.commands.count("ARM") == 2, timeout=4)         # 1st drop confirmed and done
+    r.drop()
+    r.wait_state(State.REMOVE_WAIT)
+    wait_for(lambda: r.fake.commands.count("ARM") == 3, timeout=4)         # 2nd: item removed
+    r.drop()
+    r.wait_state(State.MANUAL)
+    r.gesture("CLICK")
+    wait_for(lambda: r.fake.commands.count("ARM") == 4, timeout=4)         # 3rd: Paper chosen by hand
+
+    def on_pico():
+        return [c for c in r.fake.commands if c.split()[0] in ("ANIM", "LED")]
+    wait_for(lambda: on_pico() == list(r.mirror.recent), msg="same commands on both panels")
+    assert {"ANIM AMBER", "ANIM GREEN", "ANIM RED", "ANIM FLASH", "ANIM C1", "ANIM C2"} <= set(on_pico())
+    wait_for(lambda: r.mirror.mask == GREEN, msg="both panels end on the idle colour")
+
+
+def test_both_panels_start_dark_when_the_mirror_is_enabled(make_rig):
+    r = make_rig(script=[], leds=True)
+    r.wait_state(State.IDLE)
+    assert r.fake.anim_log[0] == "STOP" and r.mirror.recent[0] == "ANIM STOP"
+
+
+def test_pico_traffic_is_unchanged_when_the_mirror_is_disabled(make_rig):
+    r = make_rig(script=[])
+    r.wait_state(State.IDLE)
+    assert "STOP" not in r.fake.anim_log                  # no extra command for people without the mirror
+
+
+def test_mirror_panel_flashes_the_error_even_when_the_pico_is_gone(make_rig):
+    r = make_rig(script=[], leds=True)
+    r.wait_state(State.IDLE)
+    r.link.stop()                                         # the serial link goes away
+    r.bus.post("pico.disconnected")
+    r.wait_state(State.ERROR)
+    wait_for(lambda: r.leds_out.masks[-3:] == [ALL, 0, ALL], timeout=3, msg="the mirror panel flashes")
+    assert "FLASH" not in r.fake.anim_log                 # the Pico never heard about it

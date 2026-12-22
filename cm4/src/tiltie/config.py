@@ -124,6 +124,32 @@ class DetectionConfig:
         return self.mode in (DETECTION_PRESENCE, DETECTION_PRESENCE_IMPACT)
 
 
+# GPIO that the project already uses (BCM numbers) and what for: the mirror panel must not take them.
+RESERVED_GPIO = {
+    0: "HAT ID EEPROM", 1: "HAT ID EEPROM",
+    2: "I2C1 SDA (LCD)", 3: "I2C1 SCL (LCD)",
+    14: "UART0 TX (Pico)", 15: "UART0 RX (Pico)",
+    17: "I2C3 SDA (gesture sensor)", 27: "I2C3 SCL (gesture sensor)",
+}
+LED_COUNT = 6
+
+
+@dataclass
+class LedsConfig:
+    """A second LED panel, driven by the CM4, that repeats everything the Pico's panel shows.
+
+    ``pins`` are BCM numbers, one per LED, in the order of the Pico's ``LED_PINS`` (GP9..GP14):
+    left column red / amber / green, then right column red / amber / green.
+    """
+    enabled: bool = False
+    pins: List[int] = field(default_factory=lambda: [13, 19, 16, 26, 20, 21])   # header pins 33 35 36 37 38 40
+    active_high: bool = True                 # a HIGH level lights the LED (ULN2003 driver)
+    gpio_chip: str = "/dev/gpiochip0"
+    chase_ms: int = 120                      # same defaults as the Pico's LedPanel
+    flash_ms: int = 250
+    play_ms: int = 100
+
+
 @dataclass
 class BehaviorConfig:
     use_vibration: bool = True               # send the vibration trace when the capture is clean
@@ -159,6 +185,7 @@ class Config:
     api: ApiConfig = field(default_factory=ApiConfig)
     bin: BinConfig = field(default_factory=BinConfig)
     detection: DetectionConfig = field(default_factory=DetectionConfig)
+    leds: LedsConfig = field(default_factory=LedsConfig)
     behavior: BehaviorConfig = field(default_factory=BehaviorConfig)
     actuation: ActuationConfig = field(default_factory=ActuationConfig)
     data: DataConfig = field(default_factory=DataConfig)
@@ -174,6 +201,29 @@ class Config:
         for name in ("presence_window_ms", "presence_tolerance_ms", "impact_latency_ms", "presence_settle_ms"):
             if getattr(d, name) < 0:
                 raise ValueError("detection.%s must not be negative" % name)
+        self._validate_leds()
+
+    def _validate_leds(self) -> None:
+        l = self.leds
+        if not l.enabled:
+            return
+        pins = l.pins
+        if len(pins) != LED_COUNT or not all(isinstance(p, int) and not isinstance(p, bool) for p in pins):
+            raise ValueError("leds.pins needs exactly %d GPIO numbers (BCM), got %r" % (LED_COUNT, pins))
+        if len(set(pins)) != len(pins):
+            raise ValueError("leds.pins must all be different, got %r" % (pins,))
+        taken = {self.lcd.backlight_gpio: "lcd.backlight_gpio", self.lcd.cs_gpio: "lcd.cs_gpio",
+                 self.gesture.int_gpio: "gesture.int_gpio"}
+        for p in pins:
+            if not 0 <= p <= 27:
+                raise ValueError("leds.pins: GPIO%d is not on the 40-pin header (use 0..27)" % p)
+            if p in RESERVED_GPIO:
+                raise ValueError("leds.pins: GPIO%d is already used for %s" % (p, RESERVED_GPIO[p]))
+            if p in taken:
+                raise ValueError("leds.pins: GPIO%d is already set in %s" % (p, taken[p]))
+        for name in ("chase_ms", "flash_ms", "play_ms"):
+            if getattr(l, name) <= 0:
+                raise ValueError("leds.%s must be positive" % name)
 
 
 # Compartment name used by the API -> physical container number (and LED corner C1..C4).

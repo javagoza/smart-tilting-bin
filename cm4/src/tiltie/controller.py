@@ -250,6 +250,13 @@ class Controller:
             self._error("Pico protocol", "got %s need %d" % (info.get("proto"), PROTOCOL_VERSION))
             return
         log.info("Pico firmware %s (proto %s)", info.get("fw"), info.get("proto"))
+        if self.cfg.leds.enabled:
+            # Both panels start from the same state: the Pico may still show an animation from before
+            # this program (re)started, while the mirror panel starts dark.
+            try:
+                self.link.anim_stop()
+            except PicoError as exc:
+                log.debug("ANIM STOP failed: %s", exc)
         self._deadline = None
         if self.cfg.pico.home_on_start:
             self._set_state(State.HOMING)

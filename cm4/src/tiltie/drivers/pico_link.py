@@ -156,6 +156,7 @@ class PicoLink:
         self._stop = threading.Event()
         self._connected = threading.Event()
         self._cmd_lock = threading.Lock()
+        self._command_observers: List[Callable[[str], Any]] = []
         self._state_lock = threading.Lock()
         self._reply_q: "queue.Queue[Any]" = queue.Queue(maxsize=1)
         self._awaiting = False
@@ -296,9 +297,26 @@ class PicoLink:
             self._reply_q.put(error)
 
     # ----------------------------------------------------------------- commands
+    def add_command_observer(self, observer: Callable[[str], Any]) -> None:
+        """Registers ``observer(line)``, called with every command line *before* it is sent.
+
+        It runs even when the Pico is disconnected or does not answer, so it can be used to repeat
+        a command somewhere else (the CM4's mirror LED panel). It must return quickly and its
+        errors are logged and ignored: they never affect the command.
+        """
+        self._command_observers.append(observer)
+
+    def _notify_observers(self, line: str) -> None:
+        for observer in self._command_observers:
+            try:
+                observer(line)
+            except Exception:                      # noqa: BLE001
+                log.exception("command observer failed for %r", line)
+
     def command(self, line: str, timeout: Optional[float] = None) -> Reply:
         """Sends one command and returns its reply. Raises PicoError / PicoTimeout."""
         timeout = self.command_timeout if timeout is None else timeout
+        self._notify_observers(line)
         with self._cmd_lock:
             ser = self._ser
             if ser is None or not self.connected:

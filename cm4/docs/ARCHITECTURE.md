@@ -47,6 +47,7 @@ flowchart LR
         CAM["USB camera<br/>+ microphone (optional)"]
         GES["EVAL-CN0569-PMDZ<br/>gesture sensor<br/>(2 x ADPD2140)"]
         LCD["20x4 LCD<br/>(RW1063)"]
+        MIRROR["Mirror LED panel<br/>6 LEDs + ULN2003<br/>(same as the Pico's)"]
         ADXL["ADXL372<br/>accelerometer"]
         MECH["Stepper (yaw)<br/>Servo (tilt)<br/>Limit switches"]
         LEDS["6 LEDs"]
@@ -63,6 +64,7 @@ flowchart LR
 
     GES -- "I2C3 (software)<br/>GPIO17 SDA, GPIO27 SCL" --> CM4
     CM4 -- "I2C1<br/>GPIO2 SDA, GPIO3 SCL" --> LCD
+    CM4 -- "6 x GPIO (libgpiod)<br/>13, 19, 16, 26, 20, 21" --> MIRROR
     CAM -- "USB (V4L2)" --> CM4
     CM4 <== "UART0 /dev/ttyAMA0<br/>921600 8N1 (or USB CDC)<br/>text protocol v2" ==> PICO
     ADXL -- "SPI<br/>GP16-19, INT1 GP20" --> C0
@@ -81,6 +83,7 @@ flowchart LR
 | **Pico** (`rpipico/`, C++/Arduino-Pico) | Measures the impact with the ADXL372 and keeps the capture, moves the yaw stepper and tilt servo, homing, LED animations. No LCD | CM4 only (UART/USB), plus its own sensors and motors |
 | **Classification service** (`Tiltie-Smart-Bin`, TypeScript) | Turns photo + audio + vibration into `{compartment, action}`; stores human-labelled samples | CM4 (HTTPS), Gemini |
 | **Gesture sensor** | Swipes and a click (touch-free input) and *presence* over the tray | CM4 (I2C3) |
+| **Mirror LED panel** (optional) | Repeats the Pico's LED panel, driven by the CM4 | CM4 (6 GPIO) |
 
 Design rules that follow from this split:
 
@@ -212,6 +215,43 @@ Two details that matter for correctness:
   distort the timing.
 - **Stale results.** Each analysis has an `_analysis_id`. If the analysis timed out and the bin already moved on, a
   late `analysis.done` carries an old id and is ignored.
+
+### 3.1 The mirror LED panel
+
+An optional second LED panel, wired like the Pico's, is driven by the CM4 and repeats **everything sent to the
+Pico's panel**. It hooks into the one place all Pico commands pass through, so no caller needs to know it exists
+and the state machine is untouched.
+
+```mermaid
+flowchart LR
+    CALL["Controller._led(), leds-demo,<br/>any caller"] --> CMD["PicoLink.command('ANIM C2')"]
+    CMD -- "1. observer, before sending<br/>(even if the Pico is down)" --> SUB["LedMirror.submit()<br/>parse with the firmware's rules,<br/>stamp the time it was sent"]
+    CMD -- "2. UART" --> PICO["Pico: LedPanel<br/>-> its 6 LEDs"]
+    SUB --> Q["queue"]
+    Q --> TH["thread 'led-panel'<br/>LedEngine = port of TiltieLeds.cpp<br/>owns the animation timer"]
+    TH -- "only when the mask changes" --> BANK["OutputBank<br/>6 lines, one libgpiod request"]
+    BANK --> PANEL["CM4 panel<br/>(ULN2003 + 6 LEDs)"]
+```
+
+| LED | Position | Pico pin | CM4 pin (BCM / header) | What it means |
+|---|---|---|---|---|
+| 0 | left, red | GP9 | 13 / 33 | container 1 corner, "analyzing" (with 3) |
+| 1 | left, amber | GP10 | 19 / 35 | "homing" and "manual" (with 4) |
+| 2 | left, green | GP11 | 16 / 36 | container 4 corner, "ready" (with 5) |
+| 3 | right, red | GP12 | 26 / 37 | container 2 corner, "analyzing" (with 0) |
+| 4 | right, amber | GP13 | 20 / 38 | "homing" and "manual" (with 1) |
+| 5 | right, green | GP14 | 21 / 40 | container 3 corner, "ready" (with 2) |
+
+Design decisions:
+
+- **It acts when the command is sent, not when the Pico replies.** With the Pico unplugged, the error state is still
+  flashed on the CM4's panel; the Pico's panel keeps its last state.
+- **Same rules as the firmware.** A line is applied only if the Pico would accept it (`led_command.py`); the
+  animations are a port of `TiltieLeds.cpp`, checked against masks generated from the real C++ (`tests/data/led_vectors.json`).
+- **Same phase.** Each command keeps the time it was sent, so a `FLASH` starts in step with the Pico's.
+- **Never blocks.** The controller and the serial link only enqueue; GPIO writes happen on the `led-panel` thread,
+  and an output error is logged once and ignored.
+- **Same start and end.** With the mirror enabled, `ANIM STOP` is sent on connecting to the Pico and on exit.
 
 ---
 
@@ -810,4 +850,5 @@ a lead of 100-300 ms, a 500 ms window has plenty of margin.
 | API client | `services/classifier.py` |
 | Gesture merge | `services/gesture_service.py`: `GestureMerger` |
 | Per-drop data | `services/datalog.py` |
+| Mirror LED panel | `drivers/led_mirror.py` (`LedMirror`), `led_engine.py`, `led_command.py`, `gpio.py` (`OutputBank`), `PicoLink.add_command_observer` |
 | Pico impact recorder | `rpipico/.../libraries/TiltieAccel/src/ImpactRecorder.cpp` |
