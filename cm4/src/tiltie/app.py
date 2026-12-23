@@ -383,12 +383,29 @@ def leds_demo(cfg: Config) -> int:
 
 
 # ======================================================================== CLI
+COMMANDS = {
+    "run": "run the bin (what the systemd service runs)",
+    "simulate": "run everything simulated on a PC, driven from the keyboard",
+    "selftest": "check each device on its own: Pico, LCD, gesture sensor, mirror LEDs, camera, API",
+    "lcd-demo": "draw some screens on the LCD",
+    "leds-demo": "show the same animations on the Pico's LED panel and on the CM4's (needs [leds] enabled)",
+}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    epilog = "commands:\n" + "\n".join("  %-10s %s" % (name, text) for name, text in COMMANDS.items()) + (
+        "\n\nexit status: 0 = ok, 1 = configuration error or a failed check, 2 = wrong arguments."
+        "\nWithout --config the built-in defaults are used (see README, \"Configuration reference\").")
+    ap = argparse.ArgumentParser(prog="tiltie", description="Tiltie smart bin: Raspberry Pi CM4 application",
+                                 epilog=epilog, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=list(COMMANDS), metavar="command", help="what to do (see below)")
+    ap.add_argument("--config", metavar="FILE", help="TOML configuration file (defaults are used when omitted)")
+    ap.add_argument("-v", "--verbose", action="store_true", help="log at DEBUG level instead of INFO")
+    return ap
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(prog="tiltie", description="Tiltie smart bin: Raspberry Pi CM4 application")
-    ap.add_argument("command", choices=["run", "simulate", "selftest", "lcd-demo", "leds-demo"])
-    ap.add_argument("--config", help="TOML configuration file (defaults are used when omitted)")
-    ap.add_argument("-v", "--verbose", action="store_true")
-    args = ap.parse_args(argv)
+    args = build_parser().parse_args(argv)
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")

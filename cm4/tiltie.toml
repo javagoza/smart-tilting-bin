@@ -24,6 +24,7 @@ cols = 20
 rows = 4
 # backlight_gpio = 18       # BCM number, if the backlight is switched by a GPIO (needs: pip install tiltie[gpio])
 # cs_gpio = 25              # BCM number of the controller's CS/mode pin, if it is wired to a GPIO
+# gpio_chip = "/dev/gpiochip0"   # GPIO controller that backlight_gpio / cs_gpio belong to
 
 # ---------------------------------------------------------------- gesture sensor (EVAL-CN0569-PMDZ)
 [gesture]
@@ -35,6 +36,7 @@ l_thresh = 1000
 d_thresh = 0.07
 # int_gpio = 24             # BCM number of the Pmod INT pin: wait for the FIFO interrupt instead of polling
 int_active_low = false
+# gpio_chip = "/dev/gpiochip0"   # GPIO controller that int_gpio belongs to
 merge_window_s = 0.35
 # Presence (over the tray) is the sum of the 4 channels of a sensor above the empty-tray baseline.
 # The baseline is measured at start-up, so start the bin with the tray EMPTY.

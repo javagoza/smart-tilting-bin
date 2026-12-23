@@ -16,7 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 camera = ["opencv-python-headless>=4.8"]
 audio = ["sounddevice>=0.4"]
-gpio = ["gpiod>=2.0"]          # LCD backlight / chip select and the gesture INT line
+gpio = ["gpiod>=2.0"]          # LCD backlight / chip select, the gesture INT line and the mirror LED panel
 dev = ["pytest>=7"]
 all = ["opencv-python-headless>=4.8", "sounddevice>=0.4", "gpiod>=2.0"]
 
