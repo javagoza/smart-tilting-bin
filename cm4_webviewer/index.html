@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tiltie Drop Viewer</title>
+<style>
+:root{--bg:#f7f9fb;--card:#fff;--ink:#0f172a;--mute:#64748b;--line:#e2e8f0;--on:#047857;--lcd:#022c22;--lcdink:#a7f3d0}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+header{padding:14px 20px;background:var(--card);border-bottom:1px solid var(--line);display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+h1{font-size:18px;margin:0 auto 0 0}h2{font-size:30px;margin:4px 0}
+input,select{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px}
+main{display:grid;grid-template-columns:260px 1fr;gap:16px;padding:16px}
+nav{max-height:85vh;overflow:auto}
+nav button{display:block;width:100%;text-align:left;font:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px;cursor:pointer}
+nav button[aria-current=true]{border-color:var(--on);box-shadow:inset 4px 0 var(--on)}
+small{color:var(--mute);display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+img,audio,svg{width:100%}.gauge{display:block;width:180px}img{border-radius:8px}
+.bays{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:16px 0}
+.bays div{border:1px solid var(--line);border-radius:8px;padding:8px}
+.bays .on{background:var(--on);color:#fff;border-color:var(--on)}
+pre{background:var(--lcd);color:var(--lcdink);padding:14px;border-radius:8px;overflow:auto}
+@media(max-width:700px){main{grid-template-columns:1fr}nav{max-height:30vh}}
+</style></head><body>
+<header><h1>Tiltie Drop Viewer</h1>
+<input id="q" type="search" placeholder="Search item" aria-label="Search item">
+<select id="c" aria-label="Compartment"><option value="">All compartments</option></select></header>
+<main><nav id="list"></nav><section id="detail">Loading drops…</section></main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??'–').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const BAYS=['Paper','Packaging','Organic Waste','General Waste'];
+let drops=[],selected=null,shown='';
+BAYS.forEach(b=>$('c').add(new Option(b,b)));
+const bay=d=>d.label||d.compartment;
+const pct=v=>v==null||isNaN(v)?'–':Math.round(v<=1?v*100:v)+'%';
+async function get(url){const r=await fetch(url);if(!r.ok)throw Error(r.status);return r.json()}
+
+function list(){
+  const q=$('q').value.toLowerCase(),c=$('c').value;
+  const rows=drops.filter(d=>String(d.item??'').toLowerCase().includes(q)&&(!c||bay(d)===c));
+  $('list').innerHTML=`<small>${rows.length} of ${drops.length} drops</small>`+rows.map(d=>
+    `<button data-id="${esc(d.request_id)}" aria-current="${d.request_id===selected}"><b>${esc(d.item||'Unidentified')}</b>
+     <small>${esc(bay(d))}, ${pct(d.confidence)}</small><small>${esc((d.ts||'').replace('T',' '))}</small></button>`).join('');
+}
+function cepstrum(m,color){
+  // C0 (overall energy) is much larger than the rest, so it is clipped to keep C1-C12 readable.
+  const scale=Math.max(...m.mean.slice(1).map((v,i)=>Math.abs(v)+m.std[i+1]),1);
+  const y=v=>80-Math.max(-1,Math.min(1,v/scale))*65;
+  const bars=m.mean.map((v,i)=>{const x=20+i*44;return `<g><title>C${i}: ${v.toFixed(2)} ± ${m.std[i].toFixed(2)}</title>
+    <rect x="${x}" y="${Math.min(y(v),80)}" width="30" height="${Math.abs(y(v)-80)}" fill="${color}" opacity=".6"/>
+    <path d="M${x+15} ${y(v-m.std[i])}V${y(v+m.std[i])}" stroke="currentColor"/>
+    <text x="${x+15}" y="164" text-anchor="middle" font-size="13" fill="currentColor">${i}</text></g>`}).join('');
+  return `<h4>MFCC vector (C0–C12)</h4><svg viewBox="0 0 600 170" role="img" aria-label="MFCC coefficients"><path d="M10 80H590" stroke="#94a3b8"/>${bars}</svg>
+  <small>Mean ± standard deviation, 20 mel bands, ${m.frames} frames. C0 = ${m.mean[0].toFixed(1)} (bar may be clipped).</small>`;
+}
+function gauge(v){
+  const p=v==null||isNaN(v)?null:Math.max(0,Math.min(100,v<=1?v*100:+v));
+  const arc='d="M20 100A80 80 0 0 1 180 100" fill="none" stroke-width="14" pathLength="100"';
+  return `<svg class="gauge" viewBox="0 0 200 125" role="img" aria-label="Confidence ${pct(v)}"><path ${arc} stroke="#e2e8f0"/>
+  ${p?`<path ${arc} stroke="#047857" stroke-dasharray="${p} 100"/>`:''}<text x="100" y="92" text-anchor="middle" font-size="30" fill="currentColor">${pct(v)}</text>
+  <text x="100" y="119" text-anchor="middle" font-size="13" fill="currentColor">Confidence</text></svg>`;
+}
+function signal(title,f,unit,color){
+  if(!f)return `<div class="card"><h3>${title}</h3><p>Not stored for this drop.</p></div>`;
+  const scale=f.peak||1,n=f.envelope.length;
+  const path=f.envelope.map(([lo,hi],i)=>`M${i*1000/n} ${60-hi/scale*55}V${61-lo/scale*55}`).join('');
+  return `<div class="card"><h3>${title}</h3><svg viewBox="0 0 1000 120" preserveAspectRatio="none" height="120" role="img" aria-label="${title} waveform"><path d="${path}" stroke="${color}" stroke-width="2"/></svg>
+  <p>Peak ${f.peak.toFixed(3)} ${unit}, RMS ${f.rms.toFixed(3)}, ZCR ${f.zcr.toFixed(2)}<br>
+  Centroid ${Math.round(f.centroid_hz)} Hz, decay ${Math.round(f.decay_ms)} ms</p>
+  <small>${Math.round(f.rate)} Hz, ${Math.round(f.duration_ms)} ms${f.axis?`, axis ${esc(f.axis)}${f.clean?'':', capture disturbed or incomplete'}`:''}</small>${cepstrum(f.mfcc,color)}</div>`;
+}
+async function show(id){
+  selected=id;list();
+  const d=await get('/api/drops/'+encodeURIComponent(id));
+  if(id!==selected)return;
+  const text=JSON.stringify(d);if(text===shown)return;shown=text;
+  const s=d.summary,r=d.response||{},url=n=>`/media/${encodeURIComponent(id)}/${n}`;
+  $('detail').innerHTML=`<div class="grid"><div class="card">${d.media.includes('image.jpg')?`<img src="${url('image.jpg')}" alt="Photo of the dropped item">`:'No photo stored.'}
+  ${d.media.includes('impact.wav')?`<audio controls src="${url('impact.wav')}"></audio>`:''}</div>
+  <div class="card"><small>${esc(s.ts)} (${esc(s.trigger)})</small><h2>${esc(s.item||'Unidentified')}</h2>
+  ${gauge(s.confidence)}
+  <p>Action: ${esc(s.action)}${s.decision?`<br>User decision: ${esc(s.decision)} ${esc(s.label||s.container||'')}`:''}${s.error?`<br>Error: ${esc(s.error)}`:''}</p>
+  <div class="bays">${BAYS.map((b,i)=>`<div class="${bay(s)===b||s.container===i+1?'on':''}">${b}</div>`).join('')}</div>
+  <p>${esc(r.reasoning||'No reasoning stored.')}</p><pre aria-label="LCD text">${(r.lcd_display||['No LCD text']).map(esc).join('\n')}</pre></div></div>
+  <div class="grid">${signal('Impact audio',d.audio,'FS','#047857')}${signal('Tray vibration',d.vibration,'g','#0369a1')}</div>
+  <details class="card"><summary>Raw data</summary><pre>${esc(JSON.stringify({summary:s,impact:d.impact,response:d.response},null,2))}</pre></details>`;
+}
+async function refresh(){
+  try{
+    const next=await get('/api/drops');
+    const changed=JSON.stringify(next)!==JSON.stringify(drops);drops=next;
+    if(!drops.length)$('detail').textContent='No drops yet. Drop an item into the bin and it will appear here.';
+    else if(changed){list();await show(selected||drops[0].request_id)}
+  }catch(e){$('detail').textContent='Cannot load the drops. Check that the viewer service is running.';drops=[];shown=''}
+  setTimeout(refresh,5000);
+}
+$('q').oninput=$('c').onchange=list;
+$('list').onclick=e=>{const b=e.target.closest('button');if(b)show(b.dataset.id)};
+refresh();
+</script></body></html>

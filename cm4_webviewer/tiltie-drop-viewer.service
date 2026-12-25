@@ -1,0 +1,12 @@
+[Unit]
+Description=Tiltie Drop Viewer
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/tiltie-drop-viewer/viewer.py --data /opt/tiltie/data/drops --port 8080
+DynamicUser=yes
+Restart=on-failure
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
