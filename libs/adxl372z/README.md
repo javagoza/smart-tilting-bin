@@ -1,5 +1,8 @@
 # ADXL372 Python Driver for Raspberry Pi
 
+> **In Tiltie.** The finished prototype drives the accelerometer from the Raspberry Pi Pico, with the
+> [Pico firmware](../../rpipico/tiltie_bin_firmware/README.md). This is a stand-alone CM4 library.
+
 A pure-Python driver for the Analog Devices **ADXL372** (±200 g, 3-axis, 12-bit
 MEMS accelerometer) and the **EVAL-ADXL372Z** evaluation board, targeting
 **Linux on a Raspberry Pi (design target: Compute Module 4)**. It talks to the

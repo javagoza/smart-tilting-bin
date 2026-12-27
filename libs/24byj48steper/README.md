@@ -1,5 +1,8 @@
 # 28BYJ-48 Stepper Driver with Limit Switches for Raspberry Pi
 
+> **In Tiltie.** The finished prototype drives the stepper from the Raspberry Pi Pico, with the
+> [Pico firmware](../../rpipico/tiltie_bin_firmware/README.md). This is a stand-alone CM4 library.
+
 A threaded Python driver for the **28BYJ-48** geared stepper motor (5 V, unipolar) on a
 **ULN2003** driver board, with two limit switches (**home** and **end**), for the
 **Raspberry Pi Compute Module 4** running Raspberry Pi OS.

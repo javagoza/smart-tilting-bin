@@ -13,10 +13,9 @@ streams samples over a serial IIO link to a PC running `pyadi-iio`. This
 repository removes that dependency: the Raspberry Pi talks to the ADPD1080
 directly over I²C.
 
-> **Status.** The register sequence is ported from ADI's official firmware and
-> the gesture logic is covered by unit tests using a simulated I²C bus and
-> synthetic hand movements. It has **not yet been validated against real
-> hardware**. See [Known limitations](#known-limitations) before relying on it.
+> **Status.** Running on real hardware on the Tiltie CM4: presence, swipes and continuous 2D tracking,
+> including through the polycarbonate lid of the enclosure. The story of the port is in
+> [Tiltie 04](https://community.element14.com/challenges-projects/design-challenges/my-project-is-trash/f/forum/57465/tiltie---04-bringing-touch-free-gesture-control-to-tiltie-with-the-cn0569).
 
 ---
 
@@ -802,6 +801,8 @@ The tests need no hardware:
 python3 -m unittest -v test_cn0569
 ```
 
+As of 27 December 2026, 35 tests pass and 5 fail, so the suite needs to be brought up to date with the driver.
+
 They cover:
 
 - Register values written by `init()` (including `PD_LED_SELECT`, `FSAMPLE`, `MATH`).
@@ -846,15 +847,12 @@ the code is self-consistent, not that it matches the physical device.
 
 ## Known limitations
 
-- **No hardware validation yet.** Register values come from ADI's official
-  firmware, but this exact Python port has only been exercised against a simulated device.
+- **Calibrate in place.** A cover in front of the sensor changes the baseline. Mount it flush against the
+  cover and calibrate in its final position.
 - **Burst FIFO reads** are consistent with the data sheet (`FIFO_ACCESS` advances
   through the FIFO), but have not been confirmed on hardware; `--no-burst` is the fallback.
-- **Interrupts are implemented but untested on hardware.** The register
-  behaviour follows the ADPD1080/ADPD1081 data sheet (Rev. C) and ADI's no-OS driver,
-  which has no interrupt example to compare with. The edge polarity, the drive mode
-  and the level translation on the board's INT pin should be verified with `gpiomon`
-  or a scope. The GPIO code is exercised only with a fake `gpiod` module.
+- **Interrupts.** The demos were run with `--int-gpio 4`. The edge polarity and drive mode have not been
+  measured with a scope, so check them with `gpiomon` if no events arrive. The unit tests use a fake `gpiod`.
 - **Small FIFO.** 128 bytes = 4 samples. A host that cannot service the FIFO within a few
   milliseconds loses samples silently (the chip drops data that does not fit).
 - **No hardware presence interrupt.** The chip's interrupt signals data, not presence.
@@ -884,6 +882,5 @@ the code is self-consistent, not that it matches the physical device.
 - EVAL-CN0569-PMDZ, ADPD1080 and ADPD2140 are products of Analog Devices, Inc.
   This project is not affiliated with or endorsed by Analog Devices.
 
-Licence for the code in this repository: **to be defined by the repository
-owner**. Keep ADI's copyright and BSD-3-Clause notices for the parts derived
-from their sources.
+Licence for the code in this repository: MIT (see [LICENSE](../../LICENSE)). ADI's copyright and
+BSD-3-Clause notices apply to the parts derived from their sources.

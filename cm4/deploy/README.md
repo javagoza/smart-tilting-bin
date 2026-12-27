@@ -2,11 +2,12 @@
 
 ## Prepare the CM4
 
-1. Enable SSH, I2C and the serial interface with `raspi-config`.
+1. Enable SSH, I2C and the serial interface with `raspi-config`, and add the `config.txt` lines of the
+   [installation guide](../README.md#install-on-the-cm4) (the gesture sensor uses a second bus, I2C3).
 2. Confirm hardware paths:
 
 ```bash
-ls -l /dev/i2c-1 /dev/ttyAMA0 /dev/video0
+ls -l /dev/i2c-1 /dev/i2c-3 /dev/ttyAMA0 /dev/video0
 ```
 
 3. Record the CM4 IP address and SSH username.

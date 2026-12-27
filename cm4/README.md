@@ -152,8 +152,8 @@ src/tiltie/
   config.py, events.py    configuration (TOML) and the event bus
   drivers/
     pico_link.py          threaded client of the Pico protocol (reconnects, CRC-checked traces)
-    lcdrw1063.py          improved version of your LCD library (see below)
-    cn0569/               your gesture sensor driver, vendored unchanged
+    lcdrw1063.py          improved version of the author's LCD library (see below)
+    cn0569/               CN0569 gesture sensor driver, vendored unchanged
     camera.py             USB camera (OpenCV) and optional microphone ring buffer
     gpio.py               optional GPIO outputs (LCD backlight / chip select, the mirror LEDs)
     led_engine.py         the LED animations: a port of the Pico's TiltieLeds.cpp
@@ -547,8 +547,8 @@ matters for a service that runs for months:
   a whole session). `tests/test_docs.py` keeps this README honest: every configuration key and its default,
   every command, option and extra, and every internal link are checked against the code.
   `python -m tiltie simulate` also runs as a real process.
-- **The mirror LED panel has not been run on hardware yet**: `drivers/gpio.py` has only been exercised with a fake
-  `gpiod`. Run `leds-demo` once wired.
+- **The mirror LED panel is part of the prototype**, next to the LCD on the enclosure. It is off in the
+  shipped configuration: set `[leds] enabled = true` and run `leds-demo` to check the wiring order.
 - **Verified on the CM4.** The Pico firmware reports protocol 2 over `/dev/ttyAMA0` at 921600 baud, the LCD
   responds on I2C1 at address `0x3c`, the CN0569 responds on I2C3 at address `0x64`, and the USB camera
   provides a JPEG. A complete `selftest` pass includes Pico, LCD, gesture sensor, camera and API health.
@@ -561,5 +561,3 @@ matters for a service that runs for months:
 2. **Gesture roles** are a proposal (tables above); they are constants at the top of `controller.py`.
 3. **LCD backlight / CS**: set `backlight_gpio` / `cs_gpio` only if they are wired to the CM4.
 4. **INT line of the gesture sensor**: set `int_gpio` to wait for the FIFO interrupt instead of polling.
-5. **Mirror LED panel**: wire it as in the table, set `[leds] enabled = true` and run `leds-demo` to confirm that
-   LEDs 0..5 are in the same physical order as the Pico's panel.

@@ -4,21 +4,18 @@ The Raspberry Pi Pico side of the bin, split into four reusable Arduino librarie
 sketch that wires them together.
 
 ```
-tiltie_bin/
-├── libraries/                      copy these four folders to Documents\Arduino\libraries
-│   ├── TiltieCommand/              command processor: USB + UART, callbacks, events
-│   ├── TiltieLeds/                 LED panel animations
-│   ├── TiltieServo/                tilt servo with settle callback
-│   └── TiltieAccel/                ADXL372 driver + impact recorder + trace codec
-├── firmware/tiltie_bin_firmware/   the sketch
-│   ├── tiltie_bin_firmware.ino     glue: objects, callbacks -> events, commands -> library calls
-│   ├── Config.h                    every pin and project switch
-│   ├── Motion.h / Motion.cpp       stepper, homing and limit switches (core 1)
-│   └── (libraries are not duplicated here)
-├── docs/
-│   ├── TILTIE_SERIAL_PROTOCOL.md   wire protocol (proto 2) for the CM4 / PC client
-│   └── tiltie_client.py            reference client (pyserial + requests)
-└── tools/host_tests/               tests that run on a PC, no Arduino needed
+tiltie_bin_firmware/
+├── tiltie_bin_firmware.ino     glue: objects, callbacks -> events, commands -> library calls
+├── Config.h                    every pin and project switch
+├── Motion.h / Motion.cpp       stepper, homing and limit switches (core 1)
+├── libraries/                  copy these four folders to Documents\Arduino\libraries
+│   ├── TiltieCommand/          command processor: USB + UART, callbacks, events
+│   ├── TiltieLeds/             LED panel animations
+│   ├── TiltieServo/            tilt servo with settle callback
+│   └── TiltieAccel/            ADXL372 driver + impact recorder + trace codec
+├── python_client/
+│   └── tiltie_client.py        reference client (pyserial + requests)
+└── TILTIE_SERIAL_PROTOCOL.md   wire protocol (proto 2) for the CM4 / PC client
 ```
 
 Each library has its own `README.md` (API, behaviour, notes) and `examples/`.
@@ -27,7 +24,7 @@ Each library has its own `README.md` (API, behaviour, notes) and `examples/`.
 
 1. Install the **Raspberry Pi Pico/RP2040** board package by Earle Philhower (arduino-pico; your build log shows 6.4.0), board *Raspberry Pi Pico*.
 2. Copy the four folders in `libraries/` into `Documents\Arduino\libraries` and restart the IDE.
-3. Open `firmware/tiltie_bin_firmware/tiltie_bin_firmware.ino` and upload.
+3. Open `tiltie_bin_firmware.ino` and upload.
 
 ## How the pieces fit
 
@@ -78,24 +75,12 @@ Pins and switches are in `Config.h`. A different LED arrangement only needs a `L
 | Stepper | Same code, moved to `Motion.cpp`; `setup1()`/`loop1()` just call `motion::begin()` / `motion::service()`. |
 | Wire protocol | Unchanged (proto 2). Firmware version is `0.5`. |
 
-## Tests
-
-```
-sh tools/host_tests/run_tests.sh      # needs g++ (C++17); Linux, macOS or WSL
-```
-
-It compiles the four libraries and the **whole firmware** against small stubs of the Arduino API and
-checks command parsing and routing, LED sequences, servo settling, ADXL372 register writes, impact
-detection, trace encoding (CRC32/base64) and a full session: boot, commands over USB and UART,
-homing, yaw, tilt, LEDs, arm → impact → `TRACE`.
-
 ## Verification status
 
-- Host tests above pass (libraries and firmware, `-Wall -Wextra` clean).
-- **Not yet compiled with the arduino-pico toolchain and not run on hardware.** If the first build
-  reports something, the likeliest places are `Serial1.setFIFOSize()` (needs a recent core) and the
-  `decltype(SPI)` alias used by the ADXL372 driver; both are one-line fixes.
-- The stepper code is a mechanical move of the previous core-1 code. Its behaviour (homing, yaw) is
-  exercised in the host simulation with a simulated limit switch, not with a motor.
-- Assumed LED wiring: GP9..GP11 = left column top→bottom (red, amber, green), GP12..GP14 = right
-  column. Change `LED_PINS` or the layout if yours differs.
+- Firmware `0.5` runs on the Raspberry Pi Pico in the Tiltie prototype: it talks to the CM4 over UART at
+  921600 baud, captures impacts with the ADXL372, drives the LED panel, homes and moves the tray. See
+  [Sorting in Real Time](https://community.element14.com/challenges-projects/design-challenges/my-project-is-trash/f/forum/57591/tiltie---09-sorting-in-real-time).
+- The current build has **one home switch** (GP7). The second switch at 90 degrees (GP8) is supported but
+  disabled: set `USE_SW_B = true` in `Config.h` once it is wired.
+- LED wiring: GP9..GP11 = left column top to bottom (red, amber, green), GP12..GP14 = right column.
+  Change `LED_PINS` or the layout if yours differs.

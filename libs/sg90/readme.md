@@ -1,6 +1,9 @@
 
 # Raspberry Pi CM4 SG90 Servo Library
 
+> **In Tiltie.** The finished prototype drives the servo from the Raspberry Pi Pico, with the
+> [Pico firmware](../../rpipico/tiltie_bin_firmware/README.md). This is a stand-alone CM4 library.
+
 A lightweight Python module to drive an **SG90 9g micro servo motor** using Pulse Width Modulation (PWM) on a **Raspberry Pi Compute Module 4 (CM4)**.
 
 ## Hardware Wiring

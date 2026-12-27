@@ -1,21 +1,21 @@
-# Smart Tilting Bin
+# Tiltie: Smart Tilting Bin
 
-A refuse sorter that sees, hears and learns, built with reused materials.
+A small office waste sorter that sees, feels and learns, built with reused materials.
 
-A camera looks down at the object you drop in, an AI model decides which of four fractions it belongs to (packaging, paper, organic, general waste), and a rotating-tilting tray drops it into the right container. Two small motors reach four containers.
+A camera looks at the item on the tray, an accelerometer feels it land, an AI service decides where it belongs (Paper, Packaging, Organic Waste or General Waste) and a rotating, tilting tray drops it into the right container. Two small motors reach four containers. If Tiltie is wrong, you correct it with a hand wave.
 
-> Work in progress. This repository holds the parametric mechanical model and the simulation. It is part of my application to the element14 "My Project Is Trash" design challenge. Software and results will be added as the project advances.
+Built for the element14 [My Project Is Trash](https://community.element14.com/challenges-projects/design-challenges/my-project-is-trash/) design challenge. The complete sorting cycle is working in an early test version: [see it in action](https://community.element14.com/challenges-projects/design-challenges/my-project-is-trash/f/forum/57591/tiltie---09-sorting-in-real-time).
 
 ![Sorting animation](docs/animation.gif)
 
 ## How it works
 
-1. The user drops an object onto the tray, which rests horizontally.
-2. An impact triggers a capture: a top-down Logitech C170 takes a photo and its microphone records the impact sound.
-3. A Raspberry Pi CM4 classifies image and sound and maps the class to one of the four containers.
-4. If the container is in line with the current tray position, the tray only tilts to +45 or -45 degrees. Otherwise the stepper first rotates the tray 90 degrees, stops, and then the tray tilts to the correct side.
-5. The object slides through one of the two bites in the tray rim and falls into the container.
-6. The tray returns to horizontal and LEDs and an OLED report the result.
+1. The LEDs are green and the Pico arms the accelerometer.
+2. An item lands on the tray. By default, the gesture sensor must see it and the accelerometer must feel it, so a knock on the bin is ignored.
+3. The Raspberry Pi CM4 takes a photo, downloads the vibration capture and, optionally, records the sound.
+4. The [classification service](https://github.com/javagoza/Tiltie-Smart-Bin) returns a category, a confidence and a short reason.
+5. The LCD and LEDs show the decision. You have 3 seconds to object with a gesture.
+6. The tray rotates if needed, tilts and returns. Items the service rejects (glass, batteries, e-waste) must be removed, and uncertain ones are chosen by hand.
 
 ```
                [ PAPER ]
@@ -28,14 +28,61 @@ A camera looks down at the object you drop in, an AI model decides which of four
  GENERAL WASTE, at rotation 90 towards PACKAGING or ORGANIC.
 ```
 
+## Architecture
+
+```
+ USB camera + mic --+
+ CN0569 ---- I2C3 --+
+ 20x4 LCD -- I2C1 --+-- Raspberry Pi CM4 -- HTTPS --> Classification API
+ LED panel - GPIO --+          |
+                        UART 921600 baud
+                               |
+                       Raspberry Pi Pico
+          ADXL372 (SPI), stepper, servo, home switch, LEDs
+```
+
+## Repository
+
+| Folder | Contents |
+|---|---|
+| [`cm4/`](cm4/README.md) | Main Python application: state machine, gestures, LCD, camera, API client, simulator and tests |
+| [`rpipico/tiltie_bin_firmware/`](rpipico/tiltie_bin_firmware/README.md) | Pico firmware (v0.5), four Arduino libraries and the [serial protocol](rpipico/tiltie_bin_firmware/TILTIE_SERIAL_PROTOCOL.md) |
+| [`cm4_webviewer/`](cm4_webviewer/README.md) | Tiltie Drop Viewer: photos, verdicts, sound and vibration for every drop |
+| [`libs/`](libs/) | Stand-alone drivers and tests: [CN0569](libs/cn0569), [ADXL372](libs/adxl372z), stepper and servo |
+| [`cad/`](cad/) | Parametric OpenSCAD models, including plywood versions |
+| [`docs/`](docs/), [`scripts/`](scripts/) | Animation and the script that renders it |
+
+The folders in `rpipico/` with `test` in their name are earlier experiments.
+
+## Quick start
+
+Try the whole bin on a PC (Linux or WSL), with no hardware:
+
+```
+cd cm4
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e .[dev]
+python -m tiltie simulate
+```
+
+For the real bin:
+
+1. **Pico:** install the arduino-pico board package, copy the four folders in `rpipico/tiltie_bin_firmware/libraries/` to your Arduino libraries folder and upload `tiltie_bin_firmware.ino`. Pins are in `Config.h`.
+2. **CM4:** follow the [installation guide](cm4/README.md#install-on-the-cm4) and run `python -m tiltie selftest --config config/tiltie.toml`.
+3. **Mechanics:** movement is disabled by default. Set your own `[actuation.steps]` in `cm4/config/tiltie.toml` and enable it.
+4. **Drop Viewer (optional):** see its [manual](cm4_webviewer/README.md). It has no password, so use it on a trusted network only.
+
 ## Mechanism
 
 - **Base:** a fixed plate holds a 28BYJ-48 stepper (ULN2003 driver) with a vertical shaft. There is no solid disc under the tray, so objects fall freely.
-- **Yoke:** a U-shaped yoke on the stepper shaft rotates between 0 and 90 degrees (two microswitches provide homing) and carries the tilt axis and an SG90 servo.
-- **Tilt axis:** a horizontal beam. One end is a simple pivot and the other is coupled directly to the servo horn, so 90 degrees of servo travel gives +/-45 degrees of tilt.
-- **Tray:** 150 mm, concave, with two round bites on the rim, perpendicular to the tilt axis.
-- **Counterweight:** a printed holder under the beam with a sliding steel bar, so the servo hardly works at rest and the tray settles horizontal by itself.
-- **Sensor support:** an "L" or arch bolted to a diagonal strut holds the camera above the tray. Its front wall faces the user and carries three LEDs, an OLED and, underneath, the IR light angle sensor aimed at the tray.
+- **Yoke:** a U-shaped yoke on the stepper shaft rotates between 0 and 90 degrees and carries the tilt axis and the servo.
+- **Tilt axis:** a horizontal beam with a simple pivot at one end and the servo (SG90 or EMAX ES08MA II) at the other, for up to 45 degrees each way.
+- **Tray:** 150 mm, concave, with two round bites on the rim.
+- **Counterweight:** an adjustable weight under the beam that reduces the work of the servo.
+
+## Homing
+
+One CamdenBoss CSM40500A microswitch (normally closed, GP7) gives the stepper its home position, and a ramped cam on the yoke hub presses it. The firmware also supports a second switch at 90 degrees on GP8: wire it and set `USE_SW_B = true` in `Config.h`.
 
 ## Assembly of the compact yoke (`yoke_style = "compact"`)
 
@@ -55,22 +102,29 @@ Balance: before closing the yoke, rest the beam on two straight edges, under the
 
 Leave a service loop of about 6 cm in the servo cable and tie it to the cradle so it does not catch on the arm.
 
-## Homing
-
-Two CamdenBoss CSM40500A microswitches (button actuator, 1.5 N maximum operating force) define the rotation limits at 0 and 90 degrees. A ramped cam lobe on the yoke hub presses their radial buttons at a radius of 16 mm. The shallow ramp (15 degrees) and the small radius keep the torque needed to press them at roughly 10 mN*m, well under the 34.3 mN*m rated for the 28BYJ-48. The plateau of the lobe limits the button depth, hard stop posts limit the travel, and the switches sit on radial slots so you can tune the operating point by hand (the datasheet gives a tolerance of +/-0.4 mm). Approach the switches slowly (100-150 Hz) and stop the motor as soon as they trigger.
-
 ## Hardware
 
 | Part | Role |
 |---|---|
-| Analog Devices EVAL-ADXL372Z | Vandalism and heavy-object protection, capture trigger, impact signature |
-| Analog Devices EVAL-CN0569-PMDZ | IR gesture selection of the bin, labelling, game controller, hand detection |
-| Hammond 1554X2GYCL (IP68) | Sealed enclosure for the electronics |
-| CamdenBoss IND514113-LED | Green, amber and red status LEDs |
-| CamdenBoss CTBP92HD/4 and CTBP93HD/4 | Pluggable terminal blocks |
-| CamdenBoss CSM40500A | Limit switches for homing |
+| Analog Devices EVAL-ADXL372Z | Impact trigger and vibration footprint |
+| Analog Devices EVAL-CN0569-PMDZ | Presence detection, gestures and labelling |
+| Hammond 1554X2GYCL (IP68) | Enclosure for the CM4 and user interface |
+| CamdenBoss IND514113-LED | Six status LEDs (red, amber, green) |
+| CamdenBoss CTBP92HD/4 and CTBP93HD/4 | LED panel connections |
+| CamdenBoss CSM40500A | Home switch |
 
-Complementary hardware (not in the kit): Raspberry Pi CM4 on a Waveshare CM4-NANO-A (or Pi 4 / Pi 5), Logitech C170, 28BYJ-48 with ULN2003, SG90 servo and an SSD1306 OLED.
+Also used (not in the kit): Raspberry Pi CM4 on a Waveshare CM4-NANO-A, Raspberry Pi Pico, Logitech C170, RW1063 20x4 LCD, 28BYJ-48 with ULN2003, micro servo and a ULN2003AN for the LEDs.
+
+### Pico wiring
+
+| Function | Pins |
+|---|---|
+| Stepper IN1 to IN4 | GP2 to GP5 |
+| Tilt servo | GP6 |
+| Home switch / optional 90 degree switch | GP7 / GP8 |
+| LED panel | GP9 to GP14 |
+| ADXL372 (MISO, CS, SCK, MOSI, INT1) | GP16 to GP20 |
+| UART to the CM4 (TX, RX) | GP0, GP1 |
 
 ## OpenSCAD model
 
@@ -112,14 +166,22 @@ Most of the mechanism can be built from waste: a plastic bowl or wok lid as the 
 ## Status
 
 - [x] Parametric OpenSCAD model and sorting simulation
-- [ ] Mechanism build and calibration
-- [ ] Electronics and wiring
-- [ ] Vision classifier (offline and online)
-- [ ] Sound classifier and sensor fusion
-- [ ] Gesture selection, labelling and game mode
-- [ ] Vandalism detection
+- [x] Mechanism built, with homing, rotation and tilt
+- [x] Soldered electronics in the enclosure
+- [x] Classification service (photo, sound and vibration features)
+- [x] Gesture confirmation, correction and labelling
+- [x] Drop log and web viewer
+- [ ] Measured accuracy and benefit of sensor fusion (needs many more drops)
+- [ ] Own model trained with the collected labels
+- [ ] Offline classification
+- [ ] Physical sorting game (a [terminal prototype](libs/cn0569) exists)
+- [ ] Vandalism and heavy-object detection
+
+## Build log
+
+[All Tiltie posts](https://community.element14.com/challenges-projects/design-challenges/my-project-is-trash/f/forum/tags/tiltie) on element14, from the first idea to real-time sorting.
 
 ## License
 
-- CC BY-SA 4.0 for the CAD files 
-- MIT for the code
+- CC BY-SA 4.0 for the CAD files
+- MIT for the code ([LICENSE](LICENSE))
