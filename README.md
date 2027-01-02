@@ -6,6 +6,8 @@ A camera looks at the item on the tray, an accelerometer feels it land, an AI se
 
 Built for the element14 [My Project Is Trash](https://community.element14.com/challenges-projects/design-challenges/my-project-is-trash/) design challenge. The complete sorting cycle is working in an early test version: [see it in action](https://community.element14.com/challenges-projects/design-challenges/my-project-is-trash/f/forum/57591/tiltie---09-sorting-in-real-time).
 
+See the final project blog: [Titie: A Smart Way to Sort Waste](https://community.element14.com/challenges-projects/design-challenges/my-project-is-trash/b/projects/posts/tiltie-a-smart-way-to-sort-waste).
+
 ![Sorting animation](docs/animation.gif)
 
 ## How it works
