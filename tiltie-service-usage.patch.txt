@@ -1,0 +1,45 @@
+diff --git a/src/server/classifier.ts b/src/server/classifier.ts
+index 09b085d..7632d01 100644
+--- a/src/server/classifier.ts
++++ b/src/server/classifier.ts
+@@ -389,6 +389,7 @@ Return JSON in English. "reasoning" MUST be <=60 chars (fits 3x20 LCD, no newlin
+   const textPart = { text: promptText };
+ 
+   let rawText: string | undefined;
++  let usage: { input_tokens: number; output_tokens: number } | undefined;
+   const maxAttempts = 2;
+   const deadlineMs = Date.now() + 20000;
+   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+@@ -424,6 +425,13 @@ Return JSON in English. "reasoning" MUST be <=60 chars (fits 3x20 LCD, no newlin
+         timeoutPromise,
+       ]);
+       rawText = response.text;
++      const meta = response.usageMetadata;
++      if (meta) {
++        usage = {
++          input_tokens: meta.promptTokenCount ?? 0,
++          output_tokens: (meta.candidatesTokenCount ?? 0) + (meta.thoughtsTokenCount ?? 0),
++        };
++      }
+       if (timeoutHandle) clearTimeout(timeoutHandle);
+       break;
+     } catch (err) {
+@@ -567,5 +575,6 @@ Return JSON in English. "reasoning" MUST be <=60 chars (fits 3x20 LCD, no newlin
+     lcd_display,
+     conflict_detected: Boolean(parsed.conflict_detected),
+     grounding_samples_used: groundingExamples.length,
++    ...(usage ? { usage } : {}),
+   };
+ }
+diff --git a/src/shared/types.ts b/src/shared/types.ts
+index 926f5e0..4dafcf6 100644
+--- a/src/shared/types.ts
++++ b/src/shared/types.ts
+@@ -76,6 +76,7 @@ export interface ClassifyResponse {
+   bin_id: string;
+   model_used: string;
+   latency_ms: number;
++  usage?: { input_tokens: number; output_tokens: number };
+   identified_item: string;
+   compartment: ClassificationOutcome;
+   action: DispositionAction;

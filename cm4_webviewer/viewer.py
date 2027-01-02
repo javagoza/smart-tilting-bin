@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Tiltie Drop Viewer: a read-only web server for the drops stored by the smart bin."""
-import argparse, array, cmath, json, math, re, sys, wave
+"""Tiltie Drop Viewer: web server for the drops stored by the smart bin (drop files are never changed)."""
+import argparse, array, cmath, json, math, re, sys, threading, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+
+import evaluation
 
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
 MEDIA = {"image.jpg": "image/jpeg", "impact.wav": "audio/wav"}
@@ -148,6 +150,36 @@ def load_drop(root, drop_id):
 
 class Handler(BaseHTTPRequestHandler):
     root = Path("data/drops")
+    eval_dir = Path("eval-data")
+    prices = (0.25, 1.50)
+    lock = threading.Lock()
+
+    def evaluation(self):
+        return evaluation.report(load_index(self.root), evaluation.read_labels(self.eval_dir / "labels.json"),
+                                 evaluation.read_runs(self.eval_dir / "bench.jsonl"), *self.prices)
+
+    def do_POST(self):
+        # Requiring JSON blocks cross-site form posts.
+        if self.path != "/api/eval/label" or self.headers.get("Content-Type") != "application/json":
+            return self.send(b"Not found", "text/plain", 404)
+        try:
+            body = json.loads(self.rfile.read(min(int(self.headers["Content-Length"]), 4096)))
+            drop, field, value = body["id"], body["field"], body["value"]
+            allowed = {"truth": evaluation.CATEGORIES, "mechanics": evaluation.MECHANICS}[field]
+            if value not in allowed + [""] or drop not in {d["request_id"] for d in load_index(self.root)}:
+                raise ValueError
+            with self.lock:
+                self.eval_dir.mkdir(parents=True, exist_ok=True)
+                labels = evaluation.read_labels(self.eval_dir / "labels.json")
+                labels.setdefault(drop, {})[field] = value
+                tmp = self.eval_dir / "labels.tmp"
+                tmp.write_text(json.dumps(labels, indent=1), encoding="utf-8")
+                tmp.replace(self.eval_dir / "labels.json")
+        except (ValueError, KeyError, TypeError):
+            return self.send(b"Bad request", "text/plain", 400)
+        except OSError:
+            return self.send(b"Cannot write", "text/plain", 500)
+        self.send_data({"ok": True})
 
     def send(self, body, content_type, status=200):
         self.send_response(status)
@@ -169,6 +201,12 @@ class Handler(BaseHTTPRequestHandler):
         if parts == [""]:
             page = Path(__file__).with_name("index.html").read_bytes()
             self.send(page, "text/html; charset=utf-8")
+        elif parts == ["eval"]:
+            self.send(Path(__file__).with_name("eval.html").read_bytes(), "text/html; charset=utf-8")
+        elif parts == ["api", "eval"]:
+            self.send_data(self.evaluation())
+        elif parts == ["api", "eval.csv"]:
+            self.send(evaluation.to_csv(self.evaluation()).encode(), "text/csv; charset=utf-8")
         elif parts == ["api", "drops"]:
             self.send_data(load_index(self.root))
         elif len(parts) == 3 and parts[:2] == ["api", "drops"]:
@@ -185,7 +223,12 @@ def main():
     parser.add_argument("--data", default="/opt/tiltie/data/drops", help="drop folder")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--eval-dir", default="eval-data", help="labels and benchmark results")
+    parser.add_argument("--price-in", type=float, default=0.25, help="USD per million input tokens")
+    parser.add_argument("--price-out", type=float, default=1.50, help="USD per million output tokens")
     args = parser.parse_args()
+    Handler.eval_dir = Path(args.eval_dir)
+    Handler.prices = (args.price_in, args.price_out)
     Handler.root = Path(args.data)
     print(f"Serving {args.data} on http://{args.host}:{args.port}")
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

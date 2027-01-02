@@ -1,0 +1,468 @@
+diff --git a/cm4/src/tiltie/controller.py b/cm4/src/tiltie/controller.py
+index c854671..801f995 100644
+--- a/cm4/src/tiltie/controller.py
++++ b/cm4/src/tiltie/controller.py
+@@ -77,6 +77,7 @@ class DropContext:
+     error: Optional[str] = None
+     source: Optional[str] = None            # how a manual label came about
+     trigger: str = "impact"                 # what started the analysis (a detection mode)
++    started: float = 0.0                    # clock() when the analysis began
+     presence_lead_ms: Optional[int] = None  # presence_impact: how long before the impact presence began
+ 
+ 
+@@ -171,6 +172,7 @@ class Controller:
+         elif kind == "actuation.done":
+             self._finish_cycle()
+         elif kind == "actuation.failed":
++            self._note(mechanics_error=str(ev.get("error", ""))[:100])
+             self._error("Mechanics failed", str(ev.get("error", ""))[:20])
+         elif kind == "gesture":
+             self._on_gesture(str(ev.get("name")))
+@@ -285,8 +287,18 @@ class Controller:
+ 
+     def _finish_cycle(self) -> None:
+         self._deadline = None
++        if self.ctx is not None:
++            self._note(cycle_ms=int(round((self.clock() - self.ctx.started) * 1000)))
+         self._prepare()
+ 
++    def _note(self, **extra: Any) -> None:
++        """Adds a measurement to the current drop's log; never stops the bin."""
++        if self.datalog and self.ctx:
++            try:
++                self.datalog.update(self.ctx.request_id, **extra)
++            except Exception:               # noqa: BLE001
++                log.exception("could not write the drop log")
++
+     # ================================================================== impact -> analysis
+     def _on_impact(self, ev: Event) -> None:
+         det = self.cfg.detection
+@@ -332,7 +344,7 @@ class Controller:
+         self._deadline = self.clock() + self.cfg.behavior.analysis_timeout_s
+         self._tick_n = 0
+         self.ctx = DropContext(request_id=self.classifier.new_request_id(), impact=impact, trigger=trigger,
+-                               presence_lead_ms=presence_lead_ms)
++                               presence_lead_ms=presence_lead_ms, started=self.clock())
+         self.display.analyzing(0)
+         self._led("RED")
+         threading.Thread(target=self._analysis_worker, args=(self._analysis_id, self.ctx),
+diff --git a/cm4_webviewer/README.md b/cm4_webviewer/README.md
+index c9149a5..0b299ad 100644
+--- a/cm4_webviewer/README.md
++++ b/cm4_webviewer/README.md
+@@ -1,6 +1,6 @@
+ # Tiltie Drop Viewer: user manual
+ 
+-A read-only web page to browse the drops stored by
++A web page to browse the drops stored by
+ [smart-tilting-bin](https://github.com/javagoza/smart-tilting-bin) on a Raspberry Pi CM4.
+ It needs only Python 3 (standard library). No internet connection is required.
+ 
+@@ -8,7 +8,7 @@ It needs only Python 3 (standard library). No internet connection is required.
+ Copy this folder to the CM4, open a terminal inside it and run:
+ 
+     sudo mkdir -p /opt/tiltie-drop-viewer
+-    sudo cp viewer.py index.html /opt/tiltie-drop-viewer/
++    sudo cp viewer.py evaluation.py benchmark.py index.html eval.html /opt/tiltie-drop-viewer/
+     sudo cp tiltie-drop-viewer.service /etc/systemd/system/
+     sudo systemctl daemon-reload
+     sudo systemctl enable --now tiltie-drop-viewer
+@@ -30,6 +30,20 @@ Run `hostname -I` on the CM4 to find its address.
+ Signal values are computed by this viewer from the stored files, so they can differ
+ from those of the classification service.
+ 
++## Evaluation (`/eval`)
++1. In `tiltie.toml` enable `[audio]`, and enable `[actuation]` with calibrated steps.
++2. Drop at least 10 items per category, then set the true category and mechanical result on `/eval`.
++3. Classify each labelled drop with and without the extra signals (this makes paid API calls):
++
++       cd /opt/tiltie-drop-viewer
++       sudo python3 benchmark.py --eval-dir /var/lib/tiltie-drop-viewer
++
++4. Reload `/eval`. Cost needs a classification service that returns `usage` token counts.
++   Check current prices and set them with `--price-in` and `--price-out`.
++
++Cycle time runs from the start of analysis until the bin begins to get ready again. It includes the
++decision window and manual selection, but not the impact capture before analysis.
++
+ ## Troubleshooting
+ | Problem | Solution |
+ |---|---|
+diff --git a/cm4_webviewer/benchmark.py b/cm4_webviewer/benchmark.py
+new file mode 100644
+index 0000000..c5db7c9
+--- /dev/null
++++ b/cm4_webviewer/benchmark.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++"""Classify every labelled drop twice (image only; image + audio + vibration) and store the answers."""
++import argparse, base64, json, time, urllib.request
++from pathlib import Path
++
++from evaluation import MODES, read_labels, read_runs
++
++
++def request_body(folder, drop_id, mode, model, threshold):
++    b64 = lambda data: base64.b64encode(data).decode("ascii")
++    body = {"request_id": f"{drop_id}_{mode}", "bin_id": "tiltie-benchmark",
++            "image": {"mime_type": "image/jpeg", "data_base64": b64((folder / "image.jpg").read_bytes())},
++            "options": {"model": model, "confidence_threshold": threshold,
++                        "enable_grounding": False, "include_mfcc_features": False}}
++    signals = []
++    if mode == "all":
++        wav = folder / "impact.wav"
++        if wav.is_file():
++            body["impact_audio"] = {"mime_type": "audio/wav", "data_base64": b64(wav.read_bytes()),
++                                    "sample_rate_hz": 16000}
++            import wave
++            with wave.open(str(wav)) as w:
++                body["impact_audio"]["sample_rate_hz"] = w.getframerate()
++            signals.append("audio")
++        try:
++            t = json.loads((folder / "trace.json").read_text())
++            if not t["miss"] and not t["disturbed"]:  # same quality rule as the bin
++                axis = t["axis"]
++                base = t["baseline"]["XYZ".index(axis)]
++                body["vibration_trace"] = {"sample_rate_hz": t["odr_hz"], "samples":
++                                           [round((v - base) * t["scale_g"], 3) for v in t["raw"][axis]]}
++                signals.append("vibration")
++        except (OSError, ValueError, KeyError):
++            pass
++    return body, signals
++
++
++def main():
++    p = argparse.ArgumentParser(description=__doc__)
++    p.add_argument("--data", default="/opt/tiltie/data/drops")
++    p.add_argument("--eval-dir", default="eval-data")
++    p.add_argument("--api", default="https://tiltie-smart-bin-waste-classification-service.ai.studio")
++    p.add_argument("--model", default="gemini-3.1-flash-lite")
++    p.add_argument("--threshold", type=float, default=0.72)
++    p.add_argument("--pause", type=float, default=2.0, help="seconds between calls")
++    p.add_argument("--redo", action="store_true", help="classify again drops already done")
++    args = p.parse_args()
++    out = Path(args.eval_dir)
++    out.mkdir(parents=True, exist_ok=True)
++    labels = read_labels(out / "labels.json")
++    done = {k for k, r in read_runs(out / "bench.jsonl").items()
++            if not r.get("error") and r.get("model") == args.model}
++    todo = [i for i, lab in sorted(labels.items()) if lab.get("truth")]
++    if not todo:
++        raise SystemExit("No labelled drops. Label them first on the /eval page.")
++    for n, drop_id in enumerate(todo):
++        folder = Path(args.data) / drop_id
++        for mode in (MODES if n % 2 == 0 else MODES[::-1]):  # alternate the order
++            if (drop_id, mode) in done and not args.redo:
++                continue
++            row = {"drop_id": drop_id, "mode": mode, "model": args.model}
++            try:
++                body, row["signals"] = request_body(folder, drop_id, mode, args.model, args.threshold)
++                req = urllib.request.Request(args.api.rstrip("/") + "/api/v1/classify",
++                                             json.dumps(body).encode(), {"Content-Type": "application/json"})
++                with urllib.request.urlopen(req, timeout=60) as resp:
++                    data = json.load(resp)
++                row.update({k: data.get(k) for k in
++                            ("compartment", "action", "confidence", "latency_ms", "usage")})
++            except Exception as exc:  # keep going; the next run retries this one
++                row["error"] = str(exc)[:200]
++            with open(out / "bench.jsonl", "a", encoding="utf-8") as fh:
++                fh.write(json.dumps(row) + "\n")
++            print(drop_id, mode, row.get("error") or row.get("compartment"), row.get("signals", ""))
++            time.sleep(args.pause)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/cm4_webviewer/eval.html b/cm4_webviewer/eval.html
+new file mode 100644
+index 0000000..1bd9b5b
+--- /dev/null
++++ b/cm4_webviewer/eval.html
+@@ -0,0 +1,52 @@
++<!doctype html>
++<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Tiltie evaluation</title>
++<style>
++body{margin:0 auto;max-width:1100px;padding:16px;background:#f7f9fb;color:#0f172a;font:15px system-ui,sans-serif}
++h1{font-size:22px}h2{font-size:17px;margin-top:28px}.wrap{overflow-x:auto}
++table{border-collapse:collapse;width:100%;background:#fff}th,td{border:1px solid #e2e8f0;padding:6px 10px;text-align:left}
++img{width:72px;border-radius:6px}select{font:inherit}small{color:#64748b}
++.correct{background:#d1fae5}.wrong,.failed{background:#fee2e2}.help{background:#fef3c7}
++</style></head><body>
++<p><a href="/">Back to drops</a></p><h1>Tiltie evaluation</h1>
++<p>1. Label each test drop. 2. Run <code>benchmark.py</code>. 3. Read the results. <a href="/api/eval.csv">Download CSV</a></p>
++<div id="summary">Loading…</div>
++<h2>Test drops</h2><div class="wrap"><table><thead><tr><th>Photo</th><th>Drop</th><th>True category</th><th>Mechanics</th><th>Image only</th><th>All signals</th><th>Cycle</th></tr></thead><tbody id="rows"></tbody></table></div>
++<script>
++const $=id=>document.getElementById(id);
++const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
++const CATS=['Paper','Packaging','Organic Waste','General Waste','Unsupported Waste'];
++const MECH={ok:'OK',jam:'Jam',wrong_bin:'Wrong bin',not_moved:'Did not move'};
++const pct=(k,n)=>n?`${k}/${n} (${Math.round(100*k/n)}%)`:'–';
++const ci=c=>c?`${Math.round(c[0]*100)}–${Math.round(c[1]*100)}%`:'–';
++const sec=v=>v==null?'–':(v/1000).toFixed(1)+' s';
++const opts=(list,sel)=>'<option value="">–</option>'+list.map(([v,t])=>`<option value="${v}"${v===sel?' selected':''}>${t}</option>`).join('');
++const table=rows=>'<div class="wrap"><table>'+rows.map(r=>'<tr>'+r.map((c,i)=>i?`<td>${c}</td>`:`<th>${c}</th>`).join('')+'</tr>').join('')+'</table></div>';
++async function load(){
++  const d=await(await fetch('/api/eval')).json(),a=d.modes.image,b=d.modes.all,t=d.time,m=d.mechanics;
++  const line=(name,f)=>[name,f(a),f(b)];
++  $('summary').innerHTML='<h2>Same objects, two inputs</h2>'+table([['','Image only','Image + audio + vibration'],
++    line('Correct',x=>pct(x.correct,x.n)),line('95% interval (correct)',x=>ci(x.ci)),
++    line('Wrong',x=>pct(x.wrong,x.n)),line('Asked for help',x=>pct(x.help,x.n)),
++    line('Median API latency',x=>sec(x.latency_ms)),
++    line('Mean cost per classification',x=>x.cost==null?'no token data':`$${x.cost.toFixed(6)} (${x.costed} calls)`)])+
++   `<p>Right only with image: ${d.only_image}. Right only with all signals: ${d.only_all}. Exact McNemar p = ${d.p.toFixed(3)}.
++   ${d.p<0.05?'':'This sample does not show a difference.'}<br><small>Drops per category: ${CATS.map(c=>`${c} ${d.per_category[c]}`).join(', ')}.
++   Labelled drops left out (not run, failed, or missing audio or vibration): ${d.excluded}.
++   Prices used: $${d.prices[0]} input, $${d.prices[1]} output per million tokens.</small></p>
++   <h2>Use of the bin</h2>`+table([['Median time per object',`${sec(t.median_ms)} (${t.n} drops, max ${sec(t.max_ms)})`],
++   ['Mechanical failure rate',`${pct(m.failures,m.n)}, 95% interval ${ci(m.ci)}`]]);
++  $('rows').innerHTML=d.rows.map(r=>`<tr data-id="${esc(r.id)}"><td><img loading="lazy" src="/media/${encodeURIComponent(r.id)}/image.jpg" alt=""></td>
++   <td>${esc(r.item||'Unidentified')}<br><small>${esc(r.ts)}</small></td>
++   <td><select name="truth" aria-label="True category">${opts(CATS.map(c=>[c,c]),r.truth)}</select></td>
++   <td><select name="mechanics" aria-label="Mechanical result">${opts(Object.entries(MECH),r.mechanics)}</select>${r.mechanics_error?`<br><small>${esc(r.mechanics_error)}</small>`:''}</td>
++   <td class="${r.image}">${r.image}</td><td class="${r.all}">${r.all}<br><small>${esc(r.signals.join(', '))}</small></td><td>${sec(r.cycle_ms)}</td></tr>`).join('');
++}
++$('rows').onchange=async e=>{
++  const res=await fetch('/api/eval/label',{method:'POST',headers:{'Content-Type':'application/json'},
++    body:JSON.stringify({id:e.target.closest('tr').dataset.id,field:e.target.name,value:e.target.value})});
++  if(!res.ok)alert('The label was not saved. Check that --eval-dir is writable.');
++  load();
++};
++load().catch(()=>$('summary').textContent='Cannot load the evaluation. Check the viewer service.');
++</script></body></html>
+diff --git a/cm4_webviewer/evaluation.py b/cm4_webviewer/evaluation.py
+new file mode 100644
+index 0000000..b5c599c
+--- /dev/null
++++ b/cm4_webviewer/evaluation.py
+@@ -0,0 +1,119 @@
++"""Measurements for the evaluation page: labels, paired accuracy, cycle time, mechanics and cost."""
++import csv, io, json, math, statistics
++
++CATEGORIES = ["Paper", "Packaging", "Organic Waste", "General Waste", "Unsupported Waste"]
++MECHANICS = ["ok", "jam", "wrong_bin", "not_moved"]
++MODES = ["image", "all"]
++
++
++def read_labels(path):
++    try:
++        return json.loads(path.read_text(encoding="utf-8"))
++    except (OSError, ValueError):
++        return {}
++
++
++def read_runs(path):
++    """Latest successful benchmark run per (drop, mode). Failed calls are kept only if nothing better."""
++    runs = {}
++    try:
++        for line in path.read_text(encoding="utf-8").splitlines():
++            try:
++                r = json.loads(line)
++                key = (r["drop_id"], r["mode"])
++            except (ValueError, KeyError):
++                continue
++            if not r.get("error") or key not in runs or runs[key].get("error"):
++                runs[key] = r
++    except OSError:
++        pass
++    return runs
++
++
++def verdict(run, truth):
++    if run.get("error"):
++        return "failed"
++    if run.get("action") == "MANUAL_CLASSIFICATION_REQUIRED":
++        return "help"
++    if truth == "Unsupported Waste":
++        return "correct" if run.get("action") == "REMOVE_ITEM" else "wrong"
++    ok = run.get("action") == "ACTUATE_COMPARTMENT" and run.get("compartment") == truth
++    return "correct" if ok else "wrong"
++
++
++def wilson(k, n, z=1.96):
++    """95 % confidence interval of a proportion."""
++    if not n:
++        return None
++    p, d = k / n, 1 + z * z / n
++    mid = (p + z * z / (2 * n)) / d
++    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
++    return [max(0, mid - half), min(1, mid + half)]
++
++
++def sign_test(a, b):
++    """Exact two-sided McNemar test on the discordant pairs."""
++    n = a + b
++    return 1.0 if not n else min(1.0, 2 * sum(math.comb(n, i) for i in range(min(a, b) + 1)) / 2 ** n)
++
++
++def cost(run, price_in, price_out):
++    u = run.get("usage")
++    if not u:
++        return None
++    return (u.get("input_tokens", 0) * price_in + u.get("output_tokens", 0) * price_out) / 1e6
++
++
++def median(values):
++    return statistics.median(values) if values else None
++
++
++def report(drops, labels, runs, price_in, price_out):
++    rows = []
++    for d in drops:
++        i = d["request_id"]
++        lab = labels.get(i, {})
++        row = {"id": i, "ts": d.get("ts"), "item": d.get("item"), "truth": lab.get("truth", ""),
++               "mechanics": lab.get("mechanics", ""), "cycle_ms": d.get("cycle_ms"),
++               "mechanics_error": d.get("mechanics_error")}
++        for m in MODES:
++            r = runs.get((i, m))
++            row[m] = verdict(r, row["truth"]) if r and row["truth"] else ""
++        row["signals"] = (runs.get((i, "all")) or {}).get("signals", [])
++        rows.append(row)
++    # Paired comparison: same objects, both calls succeeded, audio AND vibration were really sent.
++    paired = [r for r in rows if r["image"] not in ("", "failed") and r["all"] not in ("", "failed")
++              and {"audio", "vibration"} <= set(r["signals"])]
++    modes = {}
++    for m in MODES:
++        n = len(paired)
++        counts = {v: sum(r[m] == v for r in paired) for v in ("correct", "wrong", "help")}
++        used = [runs[(r["id"], m)] for r in paired]
++        costs = [c for c in (cost(x, price_in, price_out) for x in used) if c is not None]
++        modes[m] = dict(counts, n=n, ci=wilson(counts["correct"], n),
++                        latency_ms=median([x["latency_ms"] for x in used if x.get("latency_ms")]),
++                        cost=sum(costs) / len(costs) if costs else None, costed=len(costs))
++    only_image = sum(r["image"] == "correct" and r["all"] != "correct" for r in paired)
++    only_all = sum(r["all"] == "correct" and r["image"] != "correct" for r in paired)
++    labelled = [r for r in rows if r["truth"]]
++    moved = [r for r in labelled if r["mechanics"] in ("ok", "jam", "wrong_bin")]
++    failures = sum(r["mechanics"] != "ok" for r in moved)
++    times = [r["cycle_ms"] for r in labelled if r["cycle_ms"]]
++    return {"rows": rows, "modes": modes, "only_image": only_image, "only_all": only_all,
++            "p": sign_test(only_image, only_all),
++            "per_category": {c: sum(r["truth"] == c for r in paired) for c in CATEGORIES},
++            "excluded": len(labelled) - len(paired),
++            "time": {"n": len(times), "median_ms": median(times), "max_ms": max(times, default=None)},
++            "mechanics": {"n": len(moved), "failures": failures, "ci": wilson(failures, len(moved))},
++            "prices": [price_in, price_out]}
++
++
++def to_csv(data):
++    out = io.StringIO()
++    keys = ["id", "ts", "item", "truth", "image", "all", "cycle_ms", "mechanics", "mechanics_error"]
++    w = csv.DictWriter(out, keys, extrasaction="ignore")
++    w.writeheader()
++    for r in data["rows"]:
++        # Item names come from the model: stop spreadsheets from reading them as formulas.
++        w.writerow({k: ("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v) for k, v in r.items()})
++    return out.getvalue()
+diff --git a/cm4_webviewer/index.html b/cm4_webviewer/index.html
+index 934d51c..9c50b71 100644
+--- a/cm4_webviewer/index.html
++++ b/cm4_webviewer/index.html
+@@ -21,7 +21,7 @@ img,audio,svg{width:100%}.gauge{display:block;width:180px}img{border-radius:8px}
+ pre{background:var(--lcd);color:var(--lcdink);padding:14px;border-radius:8px;overflow:auto}
+ @media(max-width:700px){main{grid-template-columns:1fr}nav{max-height:30vh}}
+ </style></head><body>
+-<header><h1>Tiltie Drop Viewer</h1>
++<header><h1>Tiltie Drop Viewer</h1><a href="/eval">Evaluation</a>
+ <input id="q" type="search" placeholder="Search item" aria-label="Search item">
+ <select id="c" aria-label="Compartment"><option value="">All compartments</option></select></header>
+ <main><nav id="list"></nav><section id="detail">Loading drops…</section></main>
+diff --git a/cm4_webviewer/tiltie-drop-viewer.service b/cm4_webviewer/tiltie-drop-viewer.service
+index 451e656..3680a9f 100644
+--- a/cm4_webviewer/tiltie-drop-viewer.service
++++ b/cm4_webviewer/tiltie-drop-viewer.service
+@@ -3,8 +3,9 @@ Description=Tiltie Drop Viewer
+ After=network.target
+ 
+ [Service]
+-ExecStart=/usr/bin/python3 /opt/tiltie-drop-viewer/viewer.py --data /opt/tiltie/data/drops --port 8080
++ExecStart=/usr/bin/python3 /opt/tiltie-drop-viewer/viewer.py --data /opt/tiltie/data/drops --port 8080 --eval-dir /var/lib/tiltie-drop-viewer
+ DynamicUser=yes
++StateDirectory=tiltie-drop-viewer
+ Restart=on-failure
+ ProtectSystem=strict
+ 
+diff --git a/cm4_webviewer/viewer.py b/cm4_webviewer/viewer.py
+index 2a0f399..ce30409 100644
+--- a/cm4_webviewer/viewer.py
++++ b/cm4_webviewer/viewer.py
+@@ -1,10 +1,12 @@
+ #!/usr/bin/env python3
+-"""Tiltie Drop Viewer: a read-only web server for the drops stored by the smart bin."""
+-import argparse, array, cmath, json, math, re, sys, wave
++"""Tiltie Drop Viewer: web server for the drops stored by the smart bin (drop files are never changed)."""
++import argparse, array, cmath, json, math, re, sys, threading, wave
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from pathlib import Path
+ from urllib.parse import urlparse
+ 
++import evaluation
++
+ SAFE_ID = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+ MEDIA = {"image.jpg": "image/jpeg", "impact.wav": "audio/wav"}
+ 
+@@ -148,6 +150,36 @@ def load_drop(root, drop_id):
+ 
+ class Handler(BaseHTTPRequestHandler):
+     root = Path("data/drops")
++    eval_dir = Path("eval-data")
++    prices = (0.25, 1.50)
++    lock = threading.Lock()
++
++    def evaluation(self):
++        return evaluation.report(load_index(self.root), evaluation.read_labels(self.eval_dir / "labels.json"),
++                                 evaluation.read_runs(self.eval_dir / "bench.jsonl"), *self.prices)
++
++    def do_POST(self):
++        # Requiring JSON blocks cross-site form posts.
++        if self.path != "/api/eval/label" or self.headers.get("Content-Type") != "application/json":
++            return self.send(b"Not found", "text/plain", 404)
++        try:
++            body = json.loads(self.rfile.read(min(int(self.headers["Content-Length"]), 4096)))
++            drop, field, value = body["id"], body["field"], body["value"]
++            allowed = {"truth": evaluation.CATEGORIES, "mechanics": evaluation.MECHANICS}[field]
++            if value not in allowed + [""] or drop not in {d["request_id"] for d in load_index(self.root)}:
++                raise ValueError
++            with self.lock:
++                self.eval_dir.mkdir(parents=True, exist_ok=True)
++                labels = evaluation.read_labels(self.eval_dir / "labels.json")
++                labels.setdefault(drop, {})[field] = value
++                tmp = self.eval_dir / "labels.tmp"
++                tmp.write_text(json.dumps(labels, indent=1), encoding="utf-8")
++                tmp.replace(self.eval_dir / "labels.json")
++        except (ValueError, KeyError, TypeError):
++            return self.send(b"Bad request", "text/plain", 400)
++        except OSError:
++            return self.send(b"Cannot write", "text/plain", 500)
++        self.send_data({"ok": True})
+ 
+     def send(self, body, content_type, status=200):
+         self.send_response(status)
+@@ -169,6 +201,12 @@ class Handler(BaseHTTPRequestHandler):
+         if parts == [""]:
+             page = Path(__file__).with_name("index.html").read_bytes()
+             self.send(page, "text/html; charset=utf-8")
++        elif parts == ["eval"]:
++            self.send(Path(__file__).with_name("eval.html").read_bytes(), "text/html; charset=utf-8")
++        elif parts == ["api", "eval"]:
++            self.send_data(self.evaluation())
++        elif parts == ["api", "eval.csv"]:
++            self.send(evaluation.to_csv(self.evaluation()).encode(), "text/csv; charset=utf-8")
+         elif parts == ["api", "drops"]:
+             self.send_data(load_index(self.root))
+         elif len(parts) == 3 and parts[:2] == ["api", "drops"]:
+@@ -185,7 +223,12 @@ def main():
+     parser.add_argument("--data", default="/opt/tiltie/data/drops", help="drop folder")
+     parser.add_argument("--host", default="0.0.0.0")
+     parser.add_argument("--port", type=int, default=8080)
++    parser.add_argument("--eval-dir", default="eval-data", help="labels and benchmark results")
++    parser.add_argument("--price-in", type=float, default=0.25, help="USD per million input tokens")
++    parser.add_argument("--price-out", type=float, default=1.50, help="USD per million output tokens")
+     args = parser.parse_args()
++    Handler.eval_dir = Path(args.eval_dir)
++    Handler.prices = (args.price_in, args.price_out)
+     Handler.root = Path(args.data)
+     print(f"Serving {args.data} on http://{args.host}:{args.port}")
+     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

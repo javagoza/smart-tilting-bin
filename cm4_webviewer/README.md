@@ -1,6 +1,6 @@
 # Tiltie Drop Viewer: user manual
 
-A read-only web page to browse the drops stored by
+A web page to browse the drops stored by
 [smart-tilting-bin](https://github.com/javagoza/smart-tilting-bin) on a Raspberry Pi CM4.
 It needs only Python 3 (standard library). No internet connection is required.
 
@@ -8,7 +8,7 @@ It needs only Python 3 (standard library). No internet connection is required.
 Copy this folder to the CM4, open a terminal inside it and run:
 
     sudo mkdir -p /opt/tiltie-drop-viewer
-    sudo cp viewer.py index.html /opt/tiltie-drop-viewer/
+    sudo cp viewer.py evaluation.py benchmark.py index.html eval.html /opt/tiltie-drop-viewer/
     sudo cp tiltie-drop-viewer.service /etc/systemd/system/
     sudo systemctl daemon-reload
     sudo systemctl enable --now tiltie-drop-viewer
@@ -29,6 +29,20 @@ Run `hostname -I` on the CM4 to find its address.
 
 Signal values are computed by this viewer from the stored files, so they can differ
 from those of the classification service.
+
+## Evaluation (`/eval`)
+1. In `tiltie.toml` enable `[audio]`, and enable `[actuation]` with calibrated steps.
+2. Drop at least 10 items per category, then set the true category and mechanical result on `/eval`.
+3. Classify each labelled drop with and without the extra signals (this makes paid API calls):
+
+       cd /opt/tiltie-drop-viewer
+       sudo python3 benchmark.py --eval-dir /var/lib/tiltie-drop-viewer
+
+4. Reload `/eval`. Cost needs a classification service that returns `usage` token counts.
+   Check current prices and set them with `--price-in` and `--price-out`.
+
+Cycle time runs from the start of analysis until the bin begins to get ready again. It includes the
+decision window and manual selection, but not the impact capture before analysis.
 
 ## Troubleshooting
 | Problem | Solution |

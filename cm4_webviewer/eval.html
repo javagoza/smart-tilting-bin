@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tiltie evaluation</title>
+<style>
+body{margin:0 auto;max-width:1100px;padding:16px;background:#f7f9fb;color:#0f172a;font:15px system-ui,sans-serif}
+h1{font-size:22px}h2{font-size:17px;margin-top:28px}.wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;background:#fff}th,td{border:1px solid #e2e8f0;padding:6px 10px;text-align:left}
+img{width:72px;border-radius:6px}select{font:inherit}small{color:#64748b}
+.correct{background:#d1fae5}.wrong,.failed{background:#fee2e2}.help{background:#fef3c7}
+</style></head><body>
+<p><a href="/">Back to drops</a></p><h1>Tiltie evaluation</h1>
+<p>1. Label each test drop. 2. Run <code>benchmark.py</code>. 3. Read the results. <a href="/api/eval.csv">Download CSV</a></p>
+<div id="summary">Loading…</div>
+<h2>Test drops</h2><div class="wrap"><table><thead><tr><th>Photo</th><th>Drop</th><th>True category</th><th>Mechanics</th><th>Image only</th><th>All signals</th><th>Cycle</th></tr></thead><tbody id="rows"></tbody></table></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const CATS=['Paper','Packaging','Organic Waste','General Waste','Unsupported Waste'];
+const MECH={ok:'OK',jam:'Jam',wrong_bin:'Wrong bin',not_moved:'Did not move'};
+const pct=(k,n)=>n?`${k}/${n} (${Math.round(100*k/n)}%)`:'–';
+const ci=c=>c?`${Math.round(c[0]*100)}–${Math.round(c[1]*100)}%`:'–';
+const sec=v=>v==null?'–':(v/1000).toFixed(1)+' s';
+const opts=(list,sel)=>'<option value="">–</option>'+list.map(([v,t])=>`<option value="${v}"${v===sel?' selected':''}>${t}</option>`).join('');
+const table=rows=>'<div class="wrap"><table>'+rows.map(r=>'<tr>'+r.map((c,i)=>i?`<td>${c}</td>`:`<th>${c}</th>`).join('')+'</tr>').join('')+'</table></div>';
+async function load(){
+  const d=await(await fetch('/api/eval')).json(),a=d.modes.image,b=d.modes.all,t=d.time,m=d.mechanics;
+  const line=(name,f)=>[name,f(a),f(b)];
+  $('summary').innerHTML='<h2>Same objects, two inputs</h2>'+table([['','Image only','Image + audio + vibration'],
+    line('Correct',x=>pct(x.correct,x.n)),line('95% interval (correct)',x=>ci(x.ci)),
+    line('Wrong',x=>pct(x.wrong,x.n)),line('Asked for help',x=>pct(x.help,x.n)),
+    line('Median API latency',x=>sec(x.latency_ms)),
+    line('Mean cost per classification',x=>x.cost==null?'no token data':`$${x.cost.toFixed(6)} (${x.costed} calls)`)])+
+   `<p>Right only with image: ${d.only_image}. Right only with all signals: ${d.only_all}. Exact McNemar p = ${d.p.toFixed(3)}.
+   ${d.p<0.05?'':'This sample does not show a difference.'}<br><small>Drops per category: ${CATS.map(c=>`${c} ${d.per_category[c]}`).join(', ')}.
+   Labelled drops left out (not run, failed, or missing audio or vibration): ${d.excluded}.
+   Prices used: $${d.prices[0]} input, $${d.prices[1]} output per million tokens.</small></p>
+   <h2>Use of the bin</h2>`+table([['Median time per object',`${sec(t.median_ms)} (${t.n} drops, max ${sec(t.max_ms)})`],
+   ['Mechanical failure rate',`${pct(m.failures,m.n)}, 95% interval ${ci(m.ci)}`]]);
+  $('rows').innerHTML=d.rows.map(r=>`<tr data-id="${esc(r.id)}"><td><img loading="lazy" src="/media/${encodeURIComponent(r.id)}/image.jpg" alt=""></td>
+   <td>${esc(r.item||'Unidentified')}<br><small>${esc(r.ts)}</small></td>
+   <td><select name="truth" aria-label="True category">${opts(CATS.map(c=>[c,c]),r.truth)}</select></td>
+   <td><select name="mechanics" aria-label="Mechanical result">${opts(Object.entries(MECH),r.mechanics)}</select>${r.mechanics_error?`<br><small>${esc(r.mechanics_error)}</small>`:''}</td>
+   <td class="${r.image}">${r.image}</td><td class="${r.all}">${r.all}<br><small>${esc(r.signals.join(', '))}</small></td><td>${sec(r.cycle_ms)}</td></tr>`).join('');
+}
+$('rows').onchange=async e=>{
+  const res=await fetch('/api/eval/label',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:e.target.closest('tr').dataset.id,field:e.target.name,value:e.target.value})});
+  if(!res.ok)alert('The label was not saved. Check that --eval-dir is writable.');
+  load();
+};
+load().catch(()=>$('summary').textContent='Cannot load the evaluation. Check the viewer service.');
+</script></body></html>

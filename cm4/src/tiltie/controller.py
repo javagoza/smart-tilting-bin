@@ -77,6 +77,7 @@ class DropContext:
     error: Optional[str] = None
     source: Optional[str] = None            # how a manual label came about
     trigger: str = "impact"                 # what started the analysis (a detection mode)
+    started: float = 0.0                    # clock() when the analysis began
     presence_lead_ms: Optional[int] = None  # presence_impact: how long before the impact presence began
 
 
@@ -171,6 +172,7 @@ class Controller:
         elif kind == "actuation.done":
             self._finish_cycle()
         elif kind == "actuation.failed":
+            self._note(mechanics_error=str(ev.get("error", ""))[:100])
             self._error("Mechanics failed", str(ev.get("error", ""))[:20])
         elif kind == "gesture":
             self._on_gesture(str(ev.get("name")))
@@ -285,7 +287,17 @@ class Controller:
 
     def _finish_cycle(self) -> None:
         self._deadline = None
+        if self.ctx is not None:
+            self._note(cycle_ms=int(round((self.clock() - self.ctx.started) * 1000)))
         self._prepare()
+
+    def _note(self, **extra: Any) -> None:
+        """Adds a measurement to the current drop's log; never stops the bin."""
+        if self.datalog and self.ctx:
+            try:
+                self.datalog.update(self.ctx.request_id, **extra)
+            except Exception:               # noqa: BLE001
+                log.exception("could not write the drop log")
 
     # ================================================================== impact -> analysis
     def _on_impact(self, ev: Event) -> None:
@@ -332,7 +344,7 @@ class Controller:
         self._deadline = self.clock() + self.cfg.behavior.analysis_timeout_s
         self._tick_n = 0
         self.ctx = DropContext(request_id=self.classifier.new_request_id(), impact=impact, trigger=trigger,
-                               presence_lead_ms=presence_lead_ms)
+                               presence_lead_ms=presence_lead_ms, started=self.clock())
         self.display.analyzing(0)
         self._led("RED")
         threading.Thread(target=self._analysis_worker, args=(self._analysis_id, self.ctx),
